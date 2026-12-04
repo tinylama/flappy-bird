@@ -122,3 +122,35 @@ Evidence: `/cursor/stores/self/media/verify-title-cold.png`, `verify-play-night-
 
 ### Intentionally still approximate
 - Synth ≠ OGG; Score is local best not Game Center; `button_rate` unused; pause kept (Android-style quality-of-life).
+
+---
+
+## FB-16 — Synth SFX closer match (2026-12-05, Australia/Hobart)
+
+Worker: `bc-97f50364-0874-5a8a-96c3-add3a99ce3db`  
+Files: `docs/index.html`, `docs/flappy-bird.html`, `flappy-bird.html` (+ store copies under `/cursor/stores/self/docs/`).  
+Target: `/cursor/stores/self/docs/flappy-sfx-reference-spec.md`.  
+Still **Web Audio synth only** — no OGG/APK samples. `MASTER_GAIN` **0.46** + compressor + tanh soft-clip unchanged.
+
+### Flap (`sfx_wing`)
+- Settled pitch locked nearer **345 Hz** (was 400→345 with a 330 Hz sine drift).
+- Envelope closer to spec: ~**32 ms** attack, fast body fall (~85 ms), **quiet triangular tail** to ~275 ms.
+- Noise: whisper **bandpass ~950→720** + soft LPF tail (was a single louder LPF).
+- Peak ~**0.15** — still soft vs hit so flaps don’t fatigue.
+
+### Score (`sfx_point`)
+- Exact-ish targets **1661 Hz → 2093 Hz** (A♭6 → C7), handoff at **118 ms**.
+- Clean sine stack; 2nd harmonic ~**−20 dB**; tiny **~5 kHz** sparkle on note A only (per STFT note).
+- Note B long release **~0.62 s**; peaks ~**0.16 / 0.175** (bright reward, under hit).
+
+### Die (`sfx_die`)
+- **Linear** glide **780→435** / **775→430** (new `glide: "lin"`) for the falling “whee.”
+- Swell attack **~160 ms**, total ~**0.65–0.68 s**; quieter peaks (**~0.095 / 0.055**).
+- Breathier underlay: LPF noise + mid **bandpass** (~−12…−18 dB under tone).
+
+### Hit / swoosh (mix consistency)
+- **Hit:** quieter onset click, body peaks later (~**20+75 ms**) for crunch character; still loudest layer (~**0.50**).
+- **Swoosh:** slightly darker / softer (LPF ~200–340 Hz, peak **0.22**) so it stays a UI bed under the retuned flap.
+
+### Verify
+- Node script `scripts/sfx-param-check.mjs` asserts cue frequencies, envelopes, and mix ordering against the reference spec.
