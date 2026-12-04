@@ -4,57 +4,62 @@ Two separate Workers on an **existing Cloudflare zone** (optional subdomains):
 
 | Worker | Dir | Role |
 |--------|-----|------|
-| `flappy-bird-game` | `worker-game/` | Static Assets: playable HTML |
-| `flappy-bird-analytics` | `worker-analytics/` | D1 runs + best-by-anon-id + dashboard |
+| `flappy-bird-game` | `worker-game/` | Static Assets game host |
+| `flappy-bird-analytics` | `worker-analytics/` | D1 analytics + permanent bests + dashboard |
 
-**Source game files are not edited.** `sync-assets.mjs` copies `docs/index.html` into `public/` and injects an invisible sidecar. In-game scoreboard / localStorage best UX is unchanged; cloud best upgrades silently if higher.
+**Source game files are not edited.** Sync injects an invisible sidecar into worker `public/` copies only. Scoreboard UX / localStorage behavior unchanged (cloud best upgrades silently).
 
-## Perf / privacy (player path)
+## Offline-first
 
-- Analytics + best backup/restore use **sendBeacon / keepalive fetch** only — **never awaited** by the game loop.
-- Silent fail: no player errors, no blocking retries, no console noise.
-- Game always starts from **local** best; cloud `GET /v1/me/best` may upgrade later.
-- Client body: **anon id + game events only** (score, session_ms, death, flaps, client_ts). **No IP/geo.**
-- Worker derives `CF-Connecting-IP` + `request.cf` (country/region/city/colo/asn) and UA → device/browser **server-side**.
+- Game is identical with or without network.
+- Analytics + best sync are best-effort: queue in `localStorage` (`flappyAnalyticsQueue`), auto-flush on `online` / visibility — **no UI, spinners, or errors**.
+- Verify: `node worker-game/scripts/verify-offline-queue.mjs`
 
-## Anonymous ID
+## Client vs server
 
-1. Reuse `localStorage.flappyAnalyticsAnonId` if present.
-2. Else SHA-256 fingerprint (UA, language, platform, screen, timezone, …) → UUID-shaped id, persisted.
-3. Else `crypto.randomUUID()` / `getRandomValues`, persisted.
-4. **No usernames.**
+**Client sends only:** anon id + game events (`game_id`, score, duration, death, flaps, flap timestamps, pipe gaps, score progression, client_ts).
 
-## Schema (D1 `flappy-analytics`)
+**Client never sends:** IP, geo, UA, Accept-Language, referrer.
 
-- `runs` — game fields from client; `client_ip`, `country`, `region`, `city`, `colo`, `asn`, `device_type`, `browser` from Worker request
-- `player_bests` — anon_id PK, best_score, last_ip/country, device/browser (silent restore source)
+**Worker derives:** `CF-Connecting-IP`, CF headers / `request.cf`, `User-Agent`, `Accept-Language`, `Referer`.
 
-## Dashboard (`https://<analytics-host>/`)
+## Free-tier priority
 
-KPIs (runs, players, avg/max score, avg session, avg flaps), charts (runs/day, score histogram, death cause, devices, **countries**), high-score table (masked anon + country).
+See `worker-analytics/FREE_TIER.md`.
+
+1. **`player_bests` NEVER pruned** (high scores by anon ID / silent restore).
+2. Only **`runs` session telemetry** may trim (per-anon/global caps, retention, field strip).
+3. Daily cron + on-write `waitUntil` maintenance — silent.
+4. **R2 not used.**
+
+## Schema
+
+- `runs` — rich session analytics (prunable)
+- `player_bests` — best_score by anon_id (**permanent**)
+
+## Dashboard
+
+KPIs, charts (daily, score hist, death, devices, countries, languages), permanent high-score table, paginated recent runs + lightweight flap-timing replay.
 
 ## Local
 
 ```bash
-# Analytics API + dashboard
-cd worker-analytics
-npm install
-npm run db:migrate:local
-npm run dev   # usually :8787
-
-# Game host (other terminal) — point sidecar at analytics
-cd worker-game
-npm install
+cd worker-analytics && npm i && npm run db:migrate:local && npm run dev
+# other terminal:
+cd worker-game && npm i
 FLAPPY_ANALYTICS_URL=http://127.0.0.1:8787 npm run sync
 npm run dev -- --port 8788
+node scripts/verify-offline-queue.mjs
 ```
 
-## Deploy (both workers)
+If you changed migrations after a prior local apply: `rm -rf worker-analytics/.wrangler/state` then migrate again.
+
+## Deploy
 
 ```bash
 cd worker-game
-cp .env.example .env   # paste CLOUDFLARE_API_TOKEN
-npm run setup          # list zones → game + analytics subdomains → D1 → deploy both
+cp .env.example .env   # paste CLOUDFLARE_API_TOKEN (script never creates tokens)
+npm run setup          # list zones → subdomains → D1 → deploy both
 ```
 
-Does **not** merge to main, touch GitHub Pages, register domains, or create tokens.
+No main merge, no GitHub Pages changes, no domain registration.

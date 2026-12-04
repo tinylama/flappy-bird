@@ -1,9 +1,8 @@
 /**
  * Worker-hosted only (injected by sync-assets). Invisible analytics + best backup.
- * - Never blocks the game loop; no player-facing errors; no prod console noise.
- * - Restore: game starts on localStorage; cloud best upgrades silently if higher.
- * - Runs: compact JSON via sendBeacon / keepalive fetch at death.
- * - Payload = anon id + game events only (no IP/geo/device/browser).
+ * Offline-first: game never waits on network. Queue runs in localStorage and
+ * auto-flush on reconnect. Silent fail — no UI/spinners/errors/console noise.
+ * Client payload: anon id + game events only (no IP/geo/UA/language/referrer).
  */
 (function () {
   "use strict";
@@ -11,18 +10,31 @@
   var LS_ANON = "flappyAnalyticsAnonId";
   var LS_BEST = "flappyClassicBest";
   var LS_BEST_IOS = "flappyBestIOS";
-  var apiBase = (typeof window.__FLAPPY_ANALYTICS_URL === "string" &&
-    window.__FLAPPY_ANALYTICS_URL) || "";
+  var LS_QUEUE = "flappyAnalyticsQueue";
+  var MAX_FLAPS = 256;
+  var MAX_PIPES = 64;
+  var MAX_SCORE_EV = 64;
+  var MAX_QUEUE = 40;
+
+  var apiBase =
+    (typeof window.__FLAPPY_ANALYTICS_URL === "string" && window.__FLAPPY_ANALYTICS_URL) ||
+    "";
 
   var readyResolved = false;
   var readyFns = [];
   var anonId = null;
   var playStartedAt = 0;
+  var gameId = null;
   var flaps = 0;
+  var flapTimes = [];
+  var pipeGaps = [];
+  var seenPipes = {};
+  var scoreProg = [];
+  var lastScore = 0;
   var prevState = "";
   var prevVy = 0;
-  var queue = [];
   var flushTimer = 0;
+  var flushing = false;
 
   window.__flappyAnalytics = {
     whenReady: function (fn) {
@@ -31,6 +43,10 @@
     },
     getAnonId: function () {
       return anonId;
+    },
+    /** Test/helper: pending offline queue length (no UI). */
+    getQueueLength: function () {
+      return readQueue().length;
     },
   };
 
@@ -44,7 +60,6 @@
     readyFns = [];
   }
 
-  /* —— Anonymous ID: persist UUID; else fingerprint → UUID-shaped hex; else random —— */
   function bytesToUuid(bytes) {
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
@@ -61,6 +76,14 @@
       "-" +
       hex.slice(10, 16).join("")
     );
+  }
+
+  function newUuid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    var b = new Uint8Array(16);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
+    else for (var i = 0; i < 16; i++) b[i] = (Math.random() * 256) | 0;
+    return bytesToUuid(b);
   }
 
   function fingerprintSeed() {
@@ -101,14 +124,7 @@
     }
 
     return p.then(function (fpId) {
-      if (!fpId && window.crypto && crypto.randomUUID) fpId = crypto.randomUUID();
-      if (!fpId) {
-        var b = new Uint8Array(16);
-        if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
-        else for (var i = 0; i < 16; i++) b[i] = (Math.random() * 256) | 0;
-        fpId = bytesToUuid(b);
-      }
-      anonId = fpId;
+      anonId = fpId || newUuid();
       try {
         localStorage.setItem(LS_ANON, anonId);
       } catch (_) {}
@@ -140,35 +156,109 @@
     } catch (_) {}
   }
 
-  /* Fire-and-forget; never throws to caller */
-  function postBeacon(path, obj) {
-    if (!apiBase || !anonId) return;
-    var url = apiBase.replace(/\/$/, "") + path;
-    var body = JSON.stringify(obj);
+  function readQueue() {
     try {
-      if (navigator.sendBeacon) {
-        var ok = navigator.sendBeacon(url, new Blob([body], { type: "application/json" }));
-        if (ok) return;
-      }
-    } catch (_) {}
+      var raw = localStorage.getItem(LS_QUEUE);
+      if (!raw) return [];
+      var arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function writeQueue(arr) {
     try {
-      fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: body,
-        keepalive: true,
-        mode: "cors",
-        credentials: "omit",
-      }).catch(function () {});
+      if (!arr.length) localStorage.removeItem(LS_QUEUE);
+      else localStorage.setItem(LS_QUEUE, JSON.stringify(arr.slice(-MAX_QUEUE)));
     } catch (_) {}
   }
 
+  function enqueueRunPayload(run) {
+    var q = readQueue();
+    q.push(run);
+    if (q.length > MAX_QUEUE) q = q.slice(-MAX_QUEUE);
+    writeQueue(q);
+  }
+
+  function isOnline() {
+    try {
+      return navigator.onLine !== false;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /** Best-effort POST; resolves true only on apparent success. Never throws. */
+  function postRuns(batch) {
+    return new Promise(function (resolve) {
+      if (!apiBase || !anonId || !batch || !batch.length) {
+        resolve(false);
+        return;
+      }
+      if (!isOnline()) {
+        resolve(false);
+        return;
+      }
+      var url = apiBase.replace(/\/$/, "") + "/v1/runs";
+      var body = JSON.stringify({ a: anonId, r: batch });
+      try {
+        fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: body,
+          keepalive: true,
+          mode: "cors",
+          credentials: "omit",
+        })
+          .then(function (res) {
+            resolve(!!res && res.ok);
+          })
+          .catch(function () {
+            resolve(false);
+          });
+      } catch (_) {
+        resolve(false);
+      }
+    });
+  }
+
+  function flushQueue() {
+    clearTimeout(flushTimer);
+    if (flushing || !anonId) return;
+    var q = readQueue();
+    if (!q.length) return;
+    if (!isOnline() || !apiBase) return;
+
+    flushing = true;
+    var batch = q.slice(0, 10);
+    postRuns(batch).then(function (ok) {
+      flushing = false;
+      if (!ok) return;
+      var left = readQueue();
+      // Drop only the runs we attempted (match by game_id).
+      var sent = {};
+      for (var i = 0; i < batch.length; i++) sent[batch[i].g] = 1;
+      var remain = [];
+      for (var j = 0; j < left.length; j++) {
+        if (!sent[left[j].g]) remain.push(left[j]);
+      }
+      writeQueue(remain);
+      if (remain.length) {
+        flushTimer = setTimeout(flushQueue, 750);
+      }
+    });
+  }
+
+  function scheduleFlush() {
+    clearTimeout(flushTimer);
+    flushTimer = setTimeout(flushQueue, 400);
+  }
+
   function getBestAsync() {
-    if (!apiBase || !anonId) return;
+    if (!apiBase || !anonId || !isOnline()) return;
     var url =
-      apiBase.replace(/\/$/, "") +
-      "/v1/me/best?a=" +
-      encodeURIComponent(anonId);
+      apiBase.replace(/\/$/, "") + "/v1/me/best?a=" + encodeURIComponent(anonId);
     try {
       fetch(url, { method: "GET", mode: "cors", credentials: "omit", cache: "no-store" })
         .then(function (res) {
@@ -181,6 +271,48 @@
         })
         .catch(function () {});
     } catch (_) {}
+  }
+
+  function elapsedMs() {
+    return playStartedAt ? Math.max(0, Date.now() - playStartedAt) : 0;
+  }
+
+  function resetRun() {
+    playStartedAt = Date.now();
+    gameId = newUuid();
+    flaps = 0;
+    flapTimes = [];
+    pipeGaps = [];
+    seenPipes = {};
+    scoreProg = [];
+    lastScore = 0;
+    prevVy = 0;
+  }
+
+  function noteFlap() {
+    flaps++;
+    if (flapTimes.length < MAX_FLAPS) flapTimes.push(elapsedMs());
+  }
+
+  function notePipes(g) {
+    try {
+      var pipes = g.pipes || [];
+      for (var i = 0; i < pipes.length; i++) {
+        var p = pipes[i];
+        var key = String(p.pipeY) + "@" + String((p.x / 10) | 0);
+        if (seenPipes[key]) continue;
+        seenPipes[key] = 1;
+        if (pipeGaps.length < MAX_PIPES) pipeGaps.push(p.pipeY | 0);
+      }
+    } catch (_) {}
+  }
+
+  function noteScore(g) {
+    var s = g.score | 0;
+    if (s > lastScore) {
+      lastScore = s;
+      if (scoreProg.length < MAX_SCORE_EV) scoreProg.push({ t: elapsedMs(), s: s });
+    }
   }
 
   function inferDeath(g) {
@@ -209,29 +341,20 @@
 
   function enqueueRun(g) {
     var death = inferDeath(g);
-    var ms = playStartedAt ? Math.max(0, Date.now() - playStartedAt) : 0;
-    // Game events + anon id only. IP/geo/device/browser come from the Worker request.
-    queue.push({
+    enqueueRunPayload({
+      g: gameId,
       s: g.score | 0,
-      ms: ms,
+      ms: elapsedMs(),
       c: death.c,
       py: death.py,
       by: death.by,
       f: flaps | 0,
+      ft: flapTimes.slice(),
+      pg: pipeGaps.slice(),
+      sp: scoreProg.slice(),
       t: new Date().toISOString().slice(0, 19) + "Z",
     });
-    if (queue.length >= 5) flushQueue();
-    else {
-      clearTimeout(flushTimer);
-      flushTimer = setTimeout(flushQueue, 400);
-    }
-  }
-
-  function flushQueue() {
-    clearTimeout(flushTimer);
-    if (!queue.length || !anonId) return;
-    var batch = queue.splice(0, 20);
-    postBeacon("/v1/runs", { a: anonId, r: batch });
+    scheduleFlush();
   }
 
   function tick() {
@@ -244,19 +367,25 @@
     try {
       if (st === "play") {
         if (prevState !== "play") {
-          playStartedAt = Date.now();
-          flaps = 1;
+          resetRun();
+          noteFlap();
           prevVy = g.bird ? g.bird.vy : 0;
-        } else if (g.bird) {
-          var vy = g.bird.vy;
-          if (vy <= -4.5 && prevVy > -4.5) flaps++;
-          prevVy = vy;
+        } else {
+          notePipes(g);
+          noteScore(g);
+          if (g.bird) {
+            var vy = g.bird.vy;
+            if (vy <= -4.5 && prevVy > -4.5) noteFlap();
+            prevVy = vy;
+          }
         }
       }
       if (st === "dead" && prevState === "play") {
+        notePipes(g);
+        noteScore(g);
         enqueueRun(g);
         playStartedAt = 0;
-        flaps = 0;
+        gameId = null;
       }
     } catch (_) {}
     prevState = st;
@@ -266,15 +395,24 @@
   resolveAnonId().then(function () {
     markReady();
     getBestAsync();
+    flushQueue();
     requestAnimationFrame(tick);
   });
 
   try {
+    window.addEventListener("online", function () {
+      getBestAsync();
+      flushQueue();
+    });
     window.addEventListener("pagehide", function () {
       flushQueue();
     });
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "hidden") flushQueue();
+      else {
+        getBestAsync();
+        flushQueue();
+      }
     });
   } catch (_) {}
 })();

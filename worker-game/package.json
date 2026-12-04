@@ -8,7 +8,8 @@
     "sync": "node scripts/sync-assets.mjs",
     "dev": "npm run sync && wrangler dev",
     "setup": "node scripts/setup.mjs",
-    "deploy": "npm run sync && wrangler deploy"
+    "deploy": "npm run sync && wrangler deploy",
+    "verify:offline": "node scripts/verify-offline-queue.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.171.0"

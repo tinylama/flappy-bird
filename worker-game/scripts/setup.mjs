@@ -161,6 +161,9 @@ function writeAnalyticsWrangler(databaseId, hostname) {
       binding: "ASSETS",
       run_worker_first: ["/v1", "/v1/*"],
     },
+    triggers: {
+      crons: ["0 4 * * *"],
+    },
     d1_databases: [
       {
         binding: "DB",
