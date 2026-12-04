@@ -1,0 +1,16 @@
+{
+  "name": "flappy-bird-worker-analytics",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Spike: anonymous Flappy analytics + D1 + dashboard Worker",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply flappy-analytics --local",
+    "db:migrate:remote": "wrangler d1 migrations apply flappy-analytics --remote"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}

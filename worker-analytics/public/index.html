@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flappy analytics</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
+    <style>
+      :root {
+        --ink: #142033;
+        --muted: #5d6b7c;
+        --line: #c5d0dc;
+        --bg: #e7eef3;
+        --card: #f7fafc;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font: 14px/1.45 "IBM Plex Sans", "Segoe UI", sans-serif;
+        color: var(--ink);
+        background:
+          radial-gradient(900px 420px at 0% 0%, #b9e3ea 0%, transparent 55%),
+          linear-gradient(180deg, #eef5f7, var(--bg));
+        min-height: 100vh;
+      }
+      main { max-width: 1100px; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+      h1 { margin: 0 0 0.25rem; font-size: 1.55rem; }
+      .sub { color: var(--muted); margin: 0 0 1.25rem; }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+        gap: 0.75rem;
+        margin-bottom: 1rem;
+      }
+      .stat, .panel {
+        background: var(--card);
+        border: 1px solid var(--line);
+        padding: 0.85rem 1rem;
+      }
+      .stat b { display: block; font-size: 1.35rem; margin-top: 0.15rem; }
+      .stat span { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+      .panels {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 0.85rem;
+      }
+      .panel h2 {
+        margin: 0 0 0.65rem;
+        font-size: 0.85rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+      }
+      canvas { max-height: 220px; }
+      table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+      th, td { text-align: left; padding: 0.35rem 0.25rem; border-bottom: 1px solid var(--line); }
+      th { color: var(--muted); font-weight: 600; }
+      code { font-family: ui-monospace, Menlo, monospace; font-size: 0.85em; }
+      .err { color: #a11; }
+      .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.5rem; }
+      select, button {
+        font: inherit;
+        padding: 0.35rem 0.55rem;
+        border: 1px solid var(--line);
+        background: #fff;
+      }
+      #replaySvg { width: 100%; height: 72px; background: #0f1720; display: block; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Flappy analytics</h1>
+      <p class="sub">
+        Anonymous runs + permanent cloud bests by anon ID. Session telemetry may prune;
+        high scores never do. No usernames / no game UX changes.
+      </p>
+      <div class="grid" id="kpis"></div>
+      <div class="panels">
+        <section class="panel"><h2>Runs / day (14d)</h2><canvas id="cDaily"></canvas></section>
+        <section class="panel"><h2>Score distribution</h2><canvas id="cHist"></canvas></section>
+        <section class="panel"><h2>Death cause</h2><canvas id="cCause"></canvas></section>
+        <section class="panel"><h2>Devices (UA)</h2><canvas id="cDevice"></canvas></section>
+        <section class="panel"><h2>Countries (CF)</h2><canvas id="cCountry"></canvas></section>
+        <section class="panel"><h2>Accept-Language</h2><canvas id="cLang"></canvas></section>
+        <section class="panel" style="grid-column: 1 / -1">
+          <h2>High scores (player_bests — never pruned)</h2>
+          <div id="highs"></div>
+        </section>
+        <section class="panel" style="grid-column: 1 / -1">
+          <h2>Flap-timing replay (capped; may be stripped after retention)</h2>
+          <div class="row">
+            <label for="runPick">Recent run</label>
+            <select id="runPick"></select>
+            <button type="button" id="prevPage">Prev</button>
+            <button type="button" id="nextPage">Next</button>
+            <span id="pageLabel" class="sub"></span>
+          </div>
+          <svg id="replaySvg" viewBox="0 0 800 72" preserveAspectRatio="none"></svg>
+          <p id="replayMeta" class="sub"></p>
+        </section>
+      </div>
+    </main>
+    <script>
+      const COLORS = ["#2a9bb5", "#e8a838", "#5c7cfa", "#d9480f", "#2f9e44", "#9c36b5", "#495057"];
+      let offset = 0;
+      const pageSize = 10;
+      let recent = [];
+
+      function el(tag, html) {
+        const n = document.createElement(tag);
+        if (html != null) n.innerHTML = html;
+        return n;
+      }
+
+      function drawReplay(run) {
+        const svg = document.getElementById("replaySvg");
+        const meta = document.getElementById("replayMeta");
+        svg.innerHTML = "";
+        if (!run) {
+          meta.textContent = "No run selected.";
+          return;
+        }
+        const ft = run.ft || [];
+        const ms = Math.max(run.ms || 1, 1);
+        const w = 800;
+        const axis = document.createElementNS("http://www.w3.org/2000/svg", "line");
+        axis.setAttribute("x1", "8");
+        axis.setAttribute("x2", String(w - 8));
+        axis.setAttribute("y1", "36");
+        axis.setAttribute("y2", "36");
+        axis.setAttribute("stroke", "#4b5563");
+        svg.appendChild(axis);
+        ft.forEach((t, i) => {
+          const x = 8 + ((t / ms) * (w - 16));
+          const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+          c.setAttribute("cx", String(x));
+          c.setAttribute("cy", String(20 + (i % 3) * 8));
+          c.setAttribute("r", "3.5");
+          c.setAttribute("fill", COLORS[i % COLORS.length]);
+          svg.appendChild(c);
+        });
+        (run.sp || []).forEach((ev) => {
+          const x = 8 + ((ev.t / ms) * (w - 16));
+          const r = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+          r.setAttribute("x", String(x - 2));
+          r.setAttribute("y", "48");
+          r.setAttribute("width", "4");
+          r.setAttribute("height", "12");
+          r.setAttribute("fill", "#e8a838");
+          svg.appendChild(r);
+        });
+        meta.textContent =
+          `score ${run.s} · ${run.f || 0} flaps · ${Math.round((run.ms || 0) / 1000)}s · ${run.c || "?"} · ${run.country || "—"}` +
+          (ft.length ? "" : " · (rich flap times stripped or empty)");
+      }
+
+      async function loadRecent() {
+        const res = await fetch(`/v1/runs/recent?limit=${pageSize}&offset=${offset}`);
+        if (!res.ok) throw new Error("recent");
+        const data = await res.json();
+        recent = data.runs || [];
+        const sel = document.getElementById("runPick");
+        sel.innerHTML = "";
+        recent.forEach((r, i) => {
+          const o = document.createElement("option");
+          o.value = String(i);
+          o.textContent = `${r.g?.slice(0, 8) || "?"} · s=${r.s} · f=${r.f}`;
+          sel.appendChild(o);
+        });
+        document.getElementById("pageLabel").textContent = `offset ${offset}`;
+        drawReplay(recent[0]);
+        sel.onchange = () => drawReplay(recent[Number(sel.value) || 0]);
+      }
+
+      async function loadStats() {
+        const res = await fetch("/v1/stats");
+        if (!res.ok) throw new Error("stats " + res.status);
+        const data = await res.json();
+        const t = data.totals || {};
+        const kpis = document.getElementById("kpis");
+        kpis.innerHTML = "";
+        [
+          ["Runs", t.runs | 0],
+          ["Players", t.players | 0],
+          ["Avg score", Number(t.avg_score || 0).toFixed(1)],
+          ["Max score", t.max_score | 0],
+          ["Avg session", Math.round((t.avg_ms || 0) / 1000) + "s"],
+          ["Avg flaps", Number(t.avg_flaps || 0).toFixed(1)],
+        ].forEach(([label, val]) => {
+          const d = el("div");
+          d.className = "stat";
+          d.append(el("span", label), el("b", String(val)));
+          kpis.append(d);
+        });
+
+        const highs = document.getElementById("highs");
+        highs.innerHTML = "";
+        if (!data.highs?.length) {
+          highs.textContent = "No high scores yet.";
+        } else {
+          const table = el("table");
+          table.innerHTML =
+            "<thead><tr><th>#</th><th>Anon</th><th>Best</th><th>Country</th><th>Device</th><th>Browser</th><th>Updated</th></tr></thead>";
+          const tb = el("tbody");
+          data.highs.forEach((r) => {
+            const tr = el("tr");
+            tr.innerHTML = `<td>${r.rank}</td><td><code>${r.anon}</code></td><td>${r.best}</td><td>${r.country || "—"}</td><td>${r.device || "—"}</td><td>${r.browser || "—"}</td><td>${r.at || "—"}</td>`;
+            tb.append(tr);
+          });
+          table.append(tb);
+          highs.append(table);
+        }
+
+        const chart = (id, cfg) => new Chart(document.getElementById(id), cfg);
+        chart("cDaily", {
+          type: "line",
+          data: {
+            labels: (data.daily || []).map((d) => d.day),
+            datasets: [{ label: "Runs", data: (data.daily || []).map((d) => d.n), borderColor: COLORS[0], tension: 0.25 }],
+          },
+          options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } },
+        });
+        chart("cHist", {
+          type: "bar",
+          data: {
+            labels: (data.hist || []).map((d) => d.bucket),
+            datasets: [{ data: (data.hist || []).map((d) => d.n), backgroundColor: COLORS[1] }],
+          },
+          options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } },
+        });
+        chart("cCause", {
+          type: "doughnut",
+          data: {
+            labels: (data.causes || []).map((d) => d.k),
+            datasets: [{ data: (data.causes || []).map((d) => d.n), backgroundColor: COLORS }],
+          },
+        });
+        chart("cDevice", {
+          type: "doughnut",
+          data: {
+            labels: (data.devices || []).map((d) => d.k),
+            datasets: [{ data: (data.devices || []).map((d) => d.n), backgroundColor: COLORS }],
+          },
+        });
+        chart("cCountry", {
+          type: "bar",
+          data: {
+            labels: (data.countries || []).map((d) => d.k),
+            datasets: [{ data: (data.countries || []).map((d) => d.n), backgroundColor: COLORS[4] }],
+          },
+          options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } },
+        });
+        chart("cLang", {
+          type: "bar",
+          data: {
+            labels: (data.languages || []).map((d) => d.k),
+            datasets: [{ data: (data.languages || []).map((d) => d.n), backgroundColor: COLORS[5] }],
+          },
+          options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } },
+        });
+      }
+
+      window.addEventListener("DOMContentLoaded", () => {
+        document.getElementById("prevPage").onclick = () => {
+          offset = Math.max(0, offset - pageSize);
+          loadRecent().catch(() => {});
+        };
+        document.getElementById("nextPage").onclick = () => {
+          offset += pageSize;
+          loadRecent().catch(() => {});
+        };
+        const start = () =>
+          Promise.all([loadStats(), loadRecent()]).catch(() => {
+            document.getElementById("kpis").innerHTML =
+              '<p class="err">Stats unavailable (apply D1 migrations / run locally).</p>';
+          });
+        if (window.Chart) start();
+        else setTimeout(start, 200);
+      });
+    </script>
+  </body>
+</html>
