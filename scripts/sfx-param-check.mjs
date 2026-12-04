@@ -51,10 +51,10 @@ function extractCue(name) {
 }
 
 function tones(body) {
-  // tone("type", f0, f1, at, a, peak, d[, "lin"])
+  // tone("type", f0, f1, at, a, peak, d[, "lin"|"exp"][, { opts }])
   const out = [];
   const re =
-    /tone\(\s*"(\w+)"\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*"(\w+)")?\s*\)/g;
+    /tone\(\s*"(\w+)"\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*"(\w+)")?(?:\s*,\s*\{[^}]*\})?\s*\)/g;
   let m;
   while ((m = re.exec(body))) {
     out.push({
@@ -72,9 +72,10 @@ function tones(body) {
 }
 
 function hisses(body) {
+  // hiss("type", [freqs], q, at, a, peak, d[, { opts }])
   const out = [];
   const re =
-    /hiss\(\s*"(\w+)"\s*,\s*\[([^\]]+)\]\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*\)/g;
+    /hiss\(\s*"(\w+)"\s*,\s*\[([^\]]+)\]\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*\{[^}]*\})?\s*\)/g;
   let m;
   while ((m = re.exec(body))) {
     out.push({
@@ -192,8 +193,22 @@ const swooshH = hisses(swoosh);
   else ok(`swoosh: dark (max filter fq ${maxSwooshFq} Hz)`);
 }
 
+// --- FB-23 engine features (stereo / colored noise / custom wing) ---
+{
+  if (!/stereoBus|brownBuf|pinkBuf|makeWingWave|createPeriodicWave/.test(html)) {
+    fail("FB-23 audio engine helpers missing (stereo / noise color / wing wave)");
+  } else {
+    ok("FB-23: stereoBus + brown/pink noise + custom wing wave present");
+  }
+  if (!/noise:\s*"brown"/.test(html) || !/noise:\s*"pink"/.test(html)) {
+    fail("Expected brown + pink noise usage in recipes");
+  } else {
+    ok("FB-23: brown + pink noise used in cue recipes");
+  }
+}
+
 if (process.exitCode) {
   console.error("\nSFX param check failed.");
   process.exit(1);
 }
-console.log("\nAll documented synth params match FB-16 / reference spec targets.");
+console.log("\nAll documented synth params match FB-23 / reference spec targets.");

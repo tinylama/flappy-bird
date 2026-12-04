@@ -192,11 +192,15 @@
   }
 
   // ===== Audio: synth recreations only (no copyrighted samples) =====
-  // Gain staging for phone speakers (hot peaks clip) while keeping punch.
-  // Relative mix per flappy-sfx-reference-spec: hit > wing > point > die; swoosh = UI bed.
+  // FB-23: closer spectral / envelope / stereo fidelity vs flappy-sfx-reference-spec.
+  // Still original synthesis — no OGG/WAV redistributed (copyright-intentional gap).
+  // Mix: hit > wing > point > die; swoosh = dark UI bed. MASTER_GAIN 0.46 + limiter.
   let AC = null;
   let master = null;
-  let noiseBuf = null;
+  let noiseBuf = null;   // white
+  let brownBuf = null;   // integrated brown (~1/f^2) for swoosh / thud body
+  let pinkBuf = null;    // approx pink (~1/f) for hit scrape
+  let wingWave = null;   // soft hollow partials around 300–500 Hz
   let audioUnlocked = false;
   const MASTER_GAIN = 0.46;
   // No keyboard mute (not in original). Browser/OS volume only.
@@ -208,6 +212,46 @@
       c[i] = Math.tanh(x * 1.4) / Math.tanh(1.4);
     }
     return c;
+  }
+
+  function fillNoiseBuffers(sr) {
+    const n = sr;
+    noiseBuf = AC.createBuffer(1, n, n);
+    brownBuf = AC.createBuffer(1, n, n);
+    pinkBuf = AC.createBuffer(1, n, n);
+    const w = noiseBuf.getChannelData(0);
+    const b = brownBuf.getChannelData(0);
+    const p = pinkBuf.getChannelData(0);
+    let brown = 0;
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    for (let i = 0; i < n; i++) {
+      const white = Math.random() * 2 - 1;
+      w[i] = white;
+      brown = (brown + white * 0.02) * 0.998;
+      b[i] = Math.max(-1, Math.min(1, brown * 3.5));
+      // Paul Kellet pink approx
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      p[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+      b6 = white * 0.115926;
+    }
+  }
+
+  function makeWingWave() {
+    // Soft triangle-ish with a few nearby partials (hollow mid chirp, not buzz-saw).
+    const N = 32;
+    const real = new Float32Array(N);
+    const imag = new Float32Array(N);
+    real[1] = 0.92;
+    real[2] = 0.28;
+    real[3] = 0.12;
+    real[4] = 0.05;
+    real[5] = 0.02;
+    return AC.createPeriodicWave(real, imag, { disableNormalization: false });
   }
 
   function unlockSilent() {
@@ -241,45 +285,97 @@
       master.connect(comp);
       comp.connect(lim);
       lim.connect(AC.destination);
-      const n = AC.sampleRate;
-      noiseBuf = AC.createBuffer(1, n, n);
-      const d = noiseBuf.getChannelData(0);
-      for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+      fillNoiseBuffers(AC.sampleRate);
+      wingWave = makeWingWave();
     }
     if (AC.state === "suspended") AC.resume();
     unlockSilent();
     return AC;
   }
 
-  function envGain(t, a, peak, d) {
+  // dest: optional AudioNode (default master). Supports multi-stage: attack → optional hold → decay.
+  function envGain(t, a, peak, d, dest, hold) {
     const g = AC.createGain();
+    const pk = Math.max(0.0001, peak);
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(Math.max(0.0001, peak), t + Math.max(0.001, a));
-    g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
-    g.connect(master);
+    g.gain.exponentialRampToValueAtTime(pk, t + Math.max(0.001, a));
+    const h = hold || 0;
+    if (h > 0) g.gain.setValueAtTime(pk, t + a + h);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + a + h + d);
+    g.connect(dest || master);
     return g;
   }
 
-  // glide: "exp" (default) or "lin" — die wants a near-linear falling whee
-  function tone(type, f0, f1, at, a, peak, d, glide) {
-    const t = AC.currentTime + at;
-    const o = AC.createOscillator();
-    o.type = type;
-    o.frequency.setValueAtTime(f0, t);
-    if (f1 && f1 !== f0) {
-      const end = t + a + d;
-      if (glide === "lin") o.frequency.linearRampToValueAtTime(f1, end);
-      else o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), end);
+  // Stereo bed for cues that were stereo in the analyzed WAVs (near-mono correlated + tiny Haas).
+  function stereoBus(pan, delaySec) {
+    const merger = AC.createChannelMerger(2);
+    const out = AC.createGain();
+    out.gain.value = 1;
+    merger.connect(out);
+    out.connect(master);
+    const L = AC.createGain();
+    const R = AC.createGain();
+    const p = pan == null ? 0 : pan;
+    const pl = Math.cos((p + 1) * Math.PI / 4);
+    const pr = Math.sin((p + 1) * Math.PI / 4);
+    L.gain.value = pl;
+    R.gain.value = pr;
+    L.connect(merger, 0, 0);
+    if (delaySec && delaySec > 0) {
+      const dly = AC.createDelay(0.05);
+      dly.delayTime.value = delaySec;
+      R.connect(dly);
+      dly.connect(merger, 0, 1);
+    } else {
+      R.connect(merger, 0, 1);
     }
-    o.connect(envGain(t, a, peak, d));
-    o.start(t);
-    o.stop(t + a + d + 0.05);
+    const sum = AC.createGain();
+    sum.gain.value = 1;
+    sum.connect(L);
+    sum.connect(R);
+    return sum;
   }
 
-  function hiss(type, freqs, q, at, a, peak, d) {
+  // glide: "exp" (default) or "lin" — die wants a near-linear falling whee
+  // opts: { filter, panBus, hold }
+  function tone(type, f0, f1, at, a, peak, d, glide, opts) {
+    const o = opts || {};
+    const t = AC.currentTime + at;
+    const osc = AC.createOscillator();
+    if (type === "custom" && wingWave) osc.setPeriodicWave(wingWave);
+    else osc.type = type === "custom" ? "triangle" : type;
+    osc.frequency.setValueAtTime(f0, t);
+    if (f1 && f1 !== f0) {
+      const end = t + a + (o.hold || 0) + d;
+      if (glide === "lin") osc.frequency.linearRampToValueAtTime(f1, end);
+      else osc.frequency.exponentialRampToValueAtTime(Math.max(1, f1), end);
+    }
+    let node = osc;
+    if (o.filter) {
+      const f = AC.createBiquadFilter();
+      f.type = o.filter.type || "lowpass";
+      f.Q.value = o.filter.q || 0.7;
+      const ff = o.filter.freqs;
+      f.frequency.setValueAtTime(ff[0], t);
+      for (let i = 1; i < ff.length; i++) {
+        f.frequency.exponentialRampToValueAtTime(ff[i], t + ((a + d) * i) / (ff.length - 1));
+      }
+      osc.connect(f);
+      node = f;
+    }
+    const bus = o.panBus || master;
+    node.connect(envGain(t, a, peak, d, bus, o.hold));
+    osc.start(t);
+    osc.stop(t + a + (o.hold || 0) + d + 0.05);
+  }
+
+  // opts: { noise: "white"|"brown"|"pink", panBus, hold }
+  function hiss(type, freqs, q, at, a, peak, d, opts) {
+    const o = opts || {};
     const t = AC.currentTime + at;
     const s = AC.createBufferSource();
-    s.buffer = noiseBuf;
+    const src = o.noise === "brown" ? brownBuf : o.noise === "pink" ? pinkBuf : noiseBuf;
+    s.buffer = src || noiseBuf;
     const f = AC.createBiquadFilter();
     f.type = type;
     f.Q.value = q;
@@ -288,55 +384,71 @@
       f.frequency.exponentialRampToValueAtTime(freqs[i], t + ((a + d) * i) / (freqs.length - 1));
     }
     s.connect(f);
-    f.connect(envGain(t, a, peak, d));
-    s.start(t, Math.random() * 0.5);
-    s.stop(t + a + d + 0.05);
+    f.connect(envGain(t, a, peak, d, o.panBus || master, o.hold));
+    s.start(t, Math.random() * 0.45);
+    s.stop(t + a + (o.hold || 0) + d + 0.05);
   }
 
-  // Synth recipes tuned to flappy-sfx-reference-spec (Web Audio only; no OGG/APK samples).
-  // Mix order: hit > wing > point > die; swoosh = dark UI bed. MASTER_GAIN 0.46 + compressor.
   const SFX = {
     wing() {
       if (!ensureAudio()) return;
-      // Soft hollow fwip ~345 Hz (F4). Attack ~32 ms; body falls fast; quiet tail ~275 ms.
-      // Tiny pitch blip 380→345, then settle. Whisper band-limited noise under tone.
-      tone("triangle", 380, 345, 0, 0.032, 0.148, 0.085);
-      tone("sine", 345, 338, 0.008, 0.028, 0.062, 0.12);
-      tone("triangle", 345, 340, 0.06, 0.02, 0.032, 0.2); // quiet tail
-      hiss("bandpass", [950, 720], 0.85, 0, 0.025, 0.048, 0.09);
-      hiss("lowpass", [1000, 650], 0.55, 0.03, 0.04, 0.022, 0.16);
+      // Soft hollow fwip ~345 Hz. Attack ~32 ms; brief pitch wander then settle; tail ~275 ms.
+      // Custom partials + lightly filtered square body + whisper noise (mono — original wing is mono).
+      tone("custom", 420, 345, 0, 0.032, 0.14, 0.09);
+      tone("triangle", 380, 345, 0.004, 0.03, 0.085, 0.1);
+      tone("sine", 345, 338, 0.01, 0.028, 0.055, 0.14);
+      tone("custom", 345, 340, 0.055, 0.02, 0.03, 0.2); // quiet tail
+      tone("square", 345, 340, 0, 0.028, 0.028, 0.07, "exp", {
+        filter: { type: "lowpass", freqs: [900, 650], q: 0.6 },
+      });
+      hiss("bandpass", [950, 720, 520], 0.9, 0, 0.025, 0.042, 0.1, { noise: "pink" });
+      hiss("lowpass", [1100, 700], 0.5, 0.025, 0.04, 0.02, 0.16);
     },
     point() {
       if (!ensureAudio()) return;
-      // Bright clean two-step chime: ~1661 Hz (A♭6) → ~2093 Hz (C7), major third.
-      // Near-sine; optional 2nd harmonic −20 dB; weak ~5 kHz sparkle on note A only.
-      tone("sine", 1661, 1661, 0, 0.008, 0.16, 0.118);
-      tone("sine", 3322, 3322, 0, 0.006, 0.016, 0.07);
-      tone("sine", 4983, 4983, 0, 0.005, 0.01, 0.045);
-      tone("sine", 2093, 2093, 0.118, 0.01, 0.175, 0.62);
+      // Bright clean two-step chime: ~1661 → ~2093 Hz (major third). Stereo, near-sine.
+      // A fades as B takes over ~118 ms; B long decay; −20 dB 2nd harm; ~5 kHz A-only sparkle.
+      const bus = stereoBus(0.08, 0.007);
+      tone("sine", 1661, 1661, 0, 0.008, 0.155, 0.12, "exp", { panBus: bus });
+      tone("sine", 3322, 3322, 0, 0.006, 0.015, 0.07, "exp", { panBus: bus });
+      tone("sine", 4983, 4983, 0, 0.005, 0.009, 0.045, "exp", { panBus: bus });
+      tone("sine", 2093, 2093, 0.118, 0.01, 0.17, 0.65, "exp", { panBus: bus });
+      tone("sine", 4186, 4186, 0.12, 0.008, 0.012, 0.35, "exp", { panBus: bus });
     },
     hit() {
       if (!ensureAudio()) return;
-      // Loudest: onset click + late-peaking metallic crunch (~80–100 ms) + low thud.
-      hiss("bandpass", [2400, 1900], 0.95, 0, 0.003, 0.4, 0.035);
-      hiss("bandpass", [2100, 1600], 1.35, 0.02, 0.075, 0.5, 0.26);
-      tone("sine", 155, 105, 0.015, 0.035, 0.32, 0.085);
-      tone("triangle", 125, 85, 0.025, 0.045, 0.16, 0.12);
+      // Loudest: <20 ms click + late crunch body (~80–100 ms peak) + 100–300 Hz thud + 1–3 kHz scrape.
+      const bus = stereoBus(-0.05, 0.005);
+      hiss("bandpass", [3200, 1800], 0.7, 0, 0.002, 0.38, 0.018, { noise: "white", panBus: bus });
+      hiss("highpass", [800, 400], 0.5, 0, 0.003, 0.22, 0.025, { noise: "pink", panBus: bus });
+      // Late-peaking metallic crunch (~45% energy 1–3 kHz)
+      hiss("bandpass", [2400, 2000, 1500], 1.4, 0.02, 0.08, 0.5, 0.24, { noise: "pink", panBus: bus });
+      hiss("bandpass", [1800, 2200, 1600], 1.1, 0.04, 0.07, 0.28, 0.22, { noise: "white", panBus: bus });
+      // Low thud / body (~39% in 100–300 Hz)
+      tone("sine", 160, 110, 0.015, 0.04, 0.3, 0.09, "exp", { panBus: bus });
+      tone("triangle", 130, 90, 0.03, 0.05, 0.15, 0.12, "exp", { panBus: bus });
+      hiss("lowpass", [280, 160], 0.6, 0.01, 0.05, 0.12, 0.18, { noise: "brown", panBus: bus });
     },
     die() {
       if (!ensureAudio()) return;
-      // Soft falling whee: linear glide ~780→430 Hz over ~0.65 s; swell then fade.
-      // Breathy noise under tone (−12…−18 dB); quieter than hit/wing.
-      tone("triangle", 780, 435, 0, 0.16, 0.095, 0.52, "lin");
-      tone("sine", 775, 430, 0.025, 0.15, 0.055, 0.5, "lin");
-      hiss("lowpass", [1300, 900, 550], 0.65, 0.04, 0.14, 0.04, 0.48);
-      hiss("bandpass", [700, 500], 0.7, 0.08, 0.12, 0.022, 0.4);
+      // Soft falling whee: linear ~780→430 over ~0.65 s; swell ~160 ms; breathy; quieter than wing.
+      const bus = stereoBus(0.04, 0.009);
+      tone("triangle", 780, 435, 0, 0.16, 0.09, 0.52, "lin", { panBus: bus });
+      tone("sine", 775, 430, 0.02, 0.15, 0.05, 0.5, "lin", { panBus: bus });
+      tone("sine", 790, 440, 0.04, 0.14, 0.028, 0.48, "lin", {
+        panBus: bus,
+        filter: { type: "lowpass", freqs: [1400, 800], q: 0.5 },
+      });
+      hiss("lowpass", [1400, 1000, 550], 0.6, 0.04, 0.14, 0.036, 0.48, { noise: "pink", panBus: bus });
+      hiss("bandpass", [700, 500, 400], 0.7, 0.08, 0.12, 0.02, 0.4, { noise: "white", panBus: bus });
     },
     swoosh() {
       if (!ensureAudio()) return;
-      // Dark UI whoosh ~0.5 s — energy mostly <300 Hz; soft under flap/hit.
-      hiss("lowpass", [200, 340, 160], 0.5, 0, 0.055, 0.22, 0.4);
-      hiss("bandpass", [140, 180, 110], 0.85, 0.025, 0.06, 0.12, 0.35);
+      // Dark UI whoosh ~0.5 s — ~70% energy 100–300 Hz; brownish, soft stereo width.
+      const bus = stereoBus(0.12, 0.012);
+      hiss("lowpass", [180, 320, 140], 0.45, 0, 0.055, 0.2, 0.4, { noise: "brown", panBus: bus });
+      hiss("bandpass", [130, 190, 100], 0.8, 0.02, 0.06, 0.11, 0.36, { noise: "brown", panBus: bus });
+      hiss("lowpass", [90, 120, 70], 0.4, 0.03, 0.08, 0.06, 0.35, { noise: "pink", panBus: bus });
     },
   };
 
@@ -535,7 +647,10 @@
     if (byPipe && bird.vy < 0) bird.vy = 0;
     if (score > best) {
       best = score;
-      try { localStorage.setItem("flappyClassicBest", String(best)); } catch (e) {}
+      try {
+        localStorage.setItem("flappyClassicBest", String(best));
+        localStorage.setItem("flappyBestIOS", String(best));
+      } catch (e) {}
     }
   }
 

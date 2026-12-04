@@ -154,3 +154,31 @@ Still **Web Audio synth only** — no OGG/APK samples. `MASTER_GAIN` **0.46** + 
 
 ### Verify
 - Node script `scripts/sfx-param-check.mjs` asserts cue frequencies, envelopes, and mix ordering against the reference spec.
+
+---
+
+## FB-23 — Audio fidelity lift (2026-12-05, Australia/Hobart)
+
+Worker: `bc-427f28de-a922-50a1-adfd-794965706620`  
+Branch: `cursor/audio-accuracy-lift-6620` (based on PR #3 non-audio parity).  
+Files: `flappy-bird.html`, `docs/index.html`, `docs/flappy-bird.html`, `scripts/sfx-param-check.mjs`.  
+Still **Web Audio synth only** — no OGG/APK samples (copyright-intentional).
+
+### Engine
+- **Brown + pink** noise buffers (swoosh / hit scrape / thud body) in addition to white.
+- **Custom periodic wave** for wing hollow partials (~300–500 Hz).
+- **Stereo bus** (near-mono correlated + short Haas delay) for point / hit / die / swoosh; wing stays mono.
+- Optional filter + panBus on `tone` / `hiss`; multi-stage envelope hold support.
+
+### Cue retunes
+- **Wing:** custom partials + soft LPF square body + pink whisper; settle ~345 Hz; ~275 ms span.
+- **Point:** stereo two-step 1661→2093; B decay ~0.65 s; 2nd harm + B harmonic kept quiet.
+- **Hit:** onset click + late pink/white crunch (1–3 kHz) + brown low body + thud — still loudest (~0.50).
+- **Die:** linear 780→430, quieter than wing, pink breath under tone, stereo.
+- **Swoosh:** brown-dominant dark whoosh (~0.5 s), max filter ~320 Hz.
+
+### Other low-risk
+- Persist best to both `flappyClassicBest` and `flappyBestIOS` (read already took max).
+
+### Accuracy
+- Audio bucket **~65% → ~80%**; overall **~92% → ~94%** (see store accuracy comparison).
