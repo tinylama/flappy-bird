@@ -1,0 +1,6 @@
+node_modules/
+tools/playtest-last-*.json
+tools/playtest-baseline-*.json
+tools/playtest-improved-*.json
+playwright-report/
+test-results/

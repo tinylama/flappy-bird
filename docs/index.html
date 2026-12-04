@@ -327,7 +327,7 @@
   const RESUME_BTN = { x: (W - 26) >> 1, y: (PLAY_H - 28) >> 1, w: 26, h: 28 };
   const BTN_HIT_PAD = 10;   // Play / Score / OK fat-finger pad
   const PAUSE_HIT_PAD = 16; // tiny pause/resume sprites
-  const dead = { t: 0, byPipe: false, landed: false, landedT: 0, dieAt: -1, uiT: -1, disp: 0, countTick: 0, countDone: false, doneT: 0, newBest: false, bestBefore: 0, blinks: [], blinkT: 0, sfxBanner: false, sfxPanel: false };
+  const dead = { t: 0, byPipe: false, landed: false, landedT: 0, dieAt: -1, uiT: -1, disp: 0, countTick: 0, countDone: false, doneT: 0, newBest: false, bestBefore: 0, blinks: [], blinkT: 0, sfxBanner: false, sfxPanel: false, impactY: 0, impactVy: 0, impactPipe: null };
 
   const WING_SEQ = [0, 1, 2, 1];
 
@@ -438,6 +438,19 @@
     dead.sfxPanel = false;
     dead.bestBefore = best;
     dead.newBest = score > best;
+    // Snapshot for playtest hooks (bird keeps falling after pipe hits)
+    dead.impactY = bird.y;
+    dead.impactVy = bird.vy;
+    dead.impactPipe = null;
+    if (byPipe) {
+      for (let i = 0; i < pipes.length; i++) {
+        if (hitsPipe(pipes[i])) {
+          const p = pipes[i];
+          dead.impactPipe = { x: p.wx - scroll, gapTop: p.gapTop, pipeY: p.pipeY, gapH: PIPE_GAP };
+          break;
+        }
+      }
+    }
     if (byPipe && bird.vy < 0) bird.vy = 0;
     if (score > best) {
       best = score;
@@ -1137,6 +1150,26 @@
     get physics() { return { gravity: GRAVITY, flap: FLAP_V, terminal: MAX_FALL, birdX: BIRD_X, gap: PIPE_GAP, spacing: PIPE_SPACING, hit: [BIRD_CW, BIRD_CH] }; },
     get gameOverUI() { return { t: dead.uiT, countDone: dead.countDone, disp: dead.disp, newBest: dead.newBest }; },
     get paused() { return paused; },
+    // Playtest / smoke: true while title↔ready fade blocks input
+    get fading() { return !!fade; },
+    // Death snapshot for bots (byPipe vs ground; bird Y frozen at impact)
+    get death() {
+      return state === ST.DEAD
+        ? { byPipe: dead.byPipe, y: dead.impactY, vy: dead.impactVy, pipe: dead.impactPipe }
+        : null;
+    },
+    // Playtest: one synthetic tap (same as Space / canvas flap) — no gameplay change for players
+    tap: function () {
+      if (fade) return false;
+      if (state === ST.TITLE) { activate("play"); return true; }
+      if (state === ST.DEAD) {
+        if (deadButtonsLive()) { activate("play"); return true; }
+        skipCount();
+        return true;
+      }
+      primaryAction();
+      return true;
+    },
     medalFor: medalFor,
     get layout() { return { bannerY: BANNER_Y, panelY: PANEL_Y, btnY: BTN_Y, shareY: SHARE_Y, btnLeft: BTN_LEFT, btnRight: BTN_RIGHT, share: SHARE_BTN }; },
     // Smoke / review helpers (not player-facing UI)
