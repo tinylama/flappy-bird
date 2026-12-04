@@ -214,12 +214,17 @@
     return g;
   }
 
-  function tone(type, f0, f1, at, a, peak, d) {
+  // glide: "exp" (default) or "lin" — die wants a near-linear falling whee
+  function tone(type, f0, f1, at, a, peak, d, glide) {
     const t = AC.currentTime + at;
     const o = AC.createOscillator();
     o.type = type;
     o.frequency.setValueAtTime(f0, t);
-    if (f1 && f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + a + d);
+    if (f1 && f1 !== f0) {
+      const end = t + a + d;
+      if (glide === "lin") o.frequency.linearRampToValueAtTime(f1, end);
+      else o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), end);
+    }
     o.connect(envGain(t, a, peak, d));
     o.start(t);
     o.stop(t + a + d + 0.05);
@@ -242,41 +247,50 @@
     s.stop(t + a + d + 0.05);
   }
 
+  // Synth recipes tuned to flappy-sfx-reference-spec (Web Audio only; no OGG/APK samples).
+  // Mix order: hit > wing > point > die; swoosh = dark UI bed. MASTER_GAIN 0.46 + compressor.
   const SFX = {
     wing() {
       if (!ensureAudio()) return;
-      // Soft mid chirp ~345 Hz — frequent; keep quiet vs hit
-      tone("triangle", 400, 345, 0, 0.028, 0.16, 0.12);
-      tone("sine", 345, 330, 0.01, 0.02, 0.055, 0.18);
-      hiss("lowpass", [1100, 800], 0.7, 0, 0.02, 0.07, 0.12);
+      // Soft hollow fwip ~345 Hz (F4). Attack ~32 ms; body falls fast; quiet tail ~275 ms.
+      // Tiny pitch blip 380→345, then settle. Whisper band-limited noise under tone.
+      tone("triangle", 380, 345, 0, 0.032, 0.148, 0.085);
+      tone("sine", 345, 338, 0.008, 0.028, 0.062, 0.12);
+      tone("triangle", 345, 340, 0.06, 0.02, 0.032, 0.2); // quiet tail
+      hiss("bandpass", [950, 720], 0.85, 0, 0.025, 0.048, 0.09);
+      hiss("lowpass", [1000, 650], 0.55, 0.03, 0.04, 0.022, 0.16);
     },
     point() {
       if (!ensureAudio()) return;
-      // Bright two-step chime; thin/high — sit above bed without clipping phones
-      tone("sine", 1660, 1660, 0, 0.008, 0.2, 0.11);
-      tone("sine", 3320, 3320, 0, 0.008, 0.02, 0.08);
-      tone("sine", 2090, 2090, 0.12, 0.01, 0.22, 0.58);
+      // Bright clean two-step chime: ~1661 Hz (A♭6) → ~2093 Hz (C7), major third.
+      // Near-sine; optional 2nd harmonic −20 dB; weak ~5 kHz sparkle on note A only.
+      tone("sine", 1661, 1661, 0, 0.008, 0.16, 0.118);
+      tone("sine", 3322, 3322, 0, 0.006, 0.016, 0.07);
+      tone("sine", 4983, 4983, 0, 0.005, 0.01, 0.045);
+      tone("sine", 2093, 2093, 0.118, 0.01, 0.175, 0.62);
     },
     hit() {
       if (!ensureAudio()) return;
-      // Loudest cue — was peaking ~0.95/layer (clips on phone speakers)
-      hiss("bandpass", [2200, 1800], 0.9, 0, 0.004, 0.52, 0.04);
-      hiss("bandpass", [2000, 1500], 1.4, 0.015, 0.05, 0.42, 0.28);
-      tone("sine", 160, 110, 0.01, 0.03, 0.32, 0.08);
-      tone("triangle", 120, 80, 0.02, 0.04, 0.16, 0.12);
+      // Loudest: onset click + late-peaking metallic crunch (~80–100 ms) + low thud.
+      hiss("bandpass", [2400, 1900], 0.95, 0, 0.003, 0.4, 0.035);
+      hiss("bandpass", [2100, 1600], 1.35, 0.02, 0.075, 0.5, 0.26);
+      tone("sine", 155, 105, 0.015, 0.035, 0.32, 0.085);
+      tone("triangle", 125, 85, 0.025, 0.045, 0.16, 0.12);
     },
     die() {
       if (!ensureAudio()) return;
-      // Quieter descending tail after hit
-      tone("triangle", 775, 430, 0, 0.14, 0.14, 0.5);
-      tone("sine", 775, 430, 0.02, 0.12, 0.055, 0.48);
-      hiss("lowpass", [1400, 900], 0.6, 0.05, 0.12, 0.04, 0.45);
+      // Soft falling whee: linear glide ~780→430 Hz over ~0.65 s; swell then fade.
+      // Breathy noise under tone (−12…−18 dB); quieter than hit/wing.
+      tone("triangle", 780, 435, 0, 0.16, 0.095, 0.52, "lin");
+      tone("sine", 775, 430, 0.025, 0.15, 0.055, 0.5, "lin");
+      hiss("lowpass", [1300, 900, 550], 0.65, 0.04, 0.14, 0.04, 0.48);
+      hiss("bandpass", [700, 500], 0.7, 0.08, 0.12, 0.022, 0.4);
     },
     swoosh() {
       if (!ensureAudio()) return;
-      // Dark UI whoosh — soft, non-aggressive
-      hiss("lowpass", [220, 380, 180], 0.5, 0, 0.05, 0.24, 0.4);
-      hiss("bandpass", [150, 200, 120], 0.8, 0.02, 0.06, 0.14, 0.35);
+      // Dark UI whoosh ~0.5 s — energy mostly <300 Hz; soft under flap/hit.
+      hiss("lowpass", [200, 340, 160], 0.5, 0, 0.055, 0.22, 0.4);
+      hiss("bandpass", [140, 180, 110], 0.85, 0.025, 0.06, 0.12, 0.35);
     },
   };
 
