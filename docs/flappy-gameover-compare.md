@@ -89,18 +89,18 @@ So color fidelity of **sprites** is fine; the **pair** on screen mixes two butto
 
 **Art:** Atlas `medals_0`…`medals_3` plus blink sparkles — good idea vs old star doodles.
 
-**Tier paint order — check this**
+**Tier paint order — verified**
 
-Pixel sample of the **embedded** sheet:
+Atlas sheet order is **platinum / gold / silver / bronze** for `medals_0…3` (pixel sample + Android ScoreBoard decomp). `medalFor` remaps classic tiers onto that order:
 
 | Index | Looks like | HTML uses for |
 |-------|------------|---------------|
-| `medals_0` | Bright gray / white (platinum-ish) | ≥ 10 |
-| `medals_1` | Yellow (gold-ish) | ≥ 20 |
-| `medals_2` | Mid gray (silver-ish) | ≥ 30 |
-| `medals_3` | Copper / orange (bronze-ish) | ≥ 40 |
+| `medals_0` | Bright gray / white (platinum) | ≥ 40 |
+| `medals_1` | Yellow (gold) | ≥ 30 |
+| `medals_2` | Mid gray (silver) | ≥ 20 |
+| `medals_3` | Copper / orange (bronze) | ≥ 10 |
 
-Classic reward order is **bronze → silver → gold → platinum**. If this sheet’s indices run the other way, a 10-point run can show a **platinum-looking** coin and a 40-point run a **bronze-looking** one. Worth a live check at 10 / 20 / 30 / 40.
+Score 12 → `medals_3` (copper). Distinct from gold `medals_1` (yellow): bronze g/r≈0.72 vs gold g/r≈0.94.
 
 Blink frames after reveal: present (good polish).
 
@@ -155,7 +155,7 @@ Blink frames after reveal: present (good polish).
 
 ## Speakable summary
 
-The game-over board and “Game Over” banner are the real sprites and look right. The big miss is the buttons: classic Flappy puts two matching big buttons under the board—Play and the podium Score button—but ours puts a huge Play next to a tiny orange OK, with a wide empty gap above them. Also double-check medal colors at 10, 20, 30, and 40; the sheet order may be painting the wrong metal for each tier.
+The game-over board and “Game Over” banner are the real sprites and look right. The big miss is the buttons: classic Flappy puts two matching big buttons under the board—Play and the podium Score button—but ours puts a huge Play next to a tiny orange OK, with a wide empty gap above them. Medal tiers at 10 / 20 / 30 / 40 are remapped correctly onto atlas `medals_3…0` (bronze copper → platinum).
 
 ---
 
