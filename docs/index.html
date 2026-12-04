@@ -80,6 +80,15 @@
       letter-spacing: 0.01em;
       text-align: left;
       border: 1px solid rgba(244, 240, 230, 0.12);
+      pointer-events: auto;
+      cursor: pointer;
+      text-decoration: none;
+      display: block;
+      color: inherit;
+    }
+    .share-toast-card:focus-visible {
+      outline: 2px solid rgba(244, 240, 230, 0.55);
+      outline-offset: 2px;
     }
     .share-toast-shot {
       display: block;
@@ -119,14 +128,14 @@
   <div id="app">
     <canvas id="game" width="576" height="1024"></canvas>
     <div id="shareToast" class="share-toast" aria-live="polite" hidden>
-      <div class="share-toast-card" role="status">
+      <a id="shareToastCard" class="share-toast-card" role="status" href="https://tinylama.github.io/flappy-bird/" target="_blank" rel="noopener noreferrer">
         <img id="shareToastShot" class="share-toast-shot" alt="Flappy Bird score screenshot" hidden />
         <div class="share-toast-copy">
           <p class="share-toast-kicker" id="shareToastKicker">Flappy Bird</p>
           <p class="share-toast-title" id="shareToastTitle">Score shared</p>
           <p class="share-toast-body" id="shareToastBody">Screenshot + score ready for a new message.</p>
         </div>
-      </div>
+      </a>
     </div>
   </div>
   <script>
@@ -651,25 +660,43 @@
   // No real player name — card is the canvas shot + dynamic score copy.
   const SHARE_SITE = "https://tinylama.github.io/flappy-bird/";
 
-  function gameShareUrl(pts) {
-    let base = SHARE_SITE;
+  // Always prefer the page the player is on (custom domain, tunnel, Pages, local).
+  // Clicking the shared card must open that play site — not a hard-coded fallback unless needed.
+  function playSiteUrl() {
     try {
-      if (typeof location !== "undefined" && location.href && /flappy-bird/i.test(location.pathname + location.href)) {
-        base = String(location.href).split("#")[0].split("?")[0];
-      }
-    } catch (e) {}
-    return base + (base.indexOf("?") >= 0 ? "&" : "?") + "score=" + encodeURIComponent(String(pts | 0));
+      if (typeof location === "undefined") return SHARE_SITE;
+      const proto = String(location.protocol || "");
+      if (!/^https?:$/i.test(proto)) return SHARE_SITE;
+      if (!location.origin || location.origin === "null") return SHARE_SITE;
+      const path = String(location.pathname || "/");
+      // Keep exact html path when present; otherwise origin+dir.
+      let base = location.origin + path;
+      base = base.split("#")[0].split("?")[0];
+      if (!base) return SHARE_SITE;
+      return base;
+    } catch (e) {
+      return SHARE_SITE;
+    }
   }
 
-  function buildShareText(pts) {
+  function gameShareUrl(pts) {
+    const base = playSiteUrl();
+    const join = base.indexOf("?") >= 0 ? "&" : "?";
+    return base + join + "score=" + encodeURIComponent(String(pts | 0));
+  }
+
+  function buildShareText(pts, playUrl) {
     const n = pts | 0;
     // Distinct from the host default “I'm G… zero points” template — score-only, no name.
-    if (n <= 0) return "Flappy Bird run complete — 0 points. Beat this screenshot?";
-    if (n === 1) return "Flappy Bird: 1 point on the board. Think you can top this screenshot?";
-    return "Flappy Bird: " + n + " points on the board. Think you can top this screenshot?";
+    let line;
+    if (n <= 0) line = "Flappy Bird run complete — 0 points. Beat this screenshot?";
+    else if (n === 1) line = "Flappy Bird: 1 point on the board. Think you can top this screenshot?";
+    else line = "Flappy Bird: " + n + " points on the board. Think you can top this screenshot?";
+    return line + " Play here: " + playUrl;
   }
 
   function buildShareCard(pts, url, text, imageDataUrl) {
+    const openUrl = playSiteUrl();
     return {
       source: "flappy-bird",
       type: "share-as-new-message",
@@ -678,15 +705,20 @@
       subtitle: (pts | 0) + " pts",
       text: text,
       score: pts | 0,
+      // Hosts should use url/openUrl/link for card click-through to the live play site.
       url: url,
+      openUrl: openUrl,
+      link: openUrl,
+      href: openUrl,
       imageDataUrl: imageDataUrl || null,
       hasScreenshot: !!imageDataUrl,
       render: "card"
     };
   }
 
-  function showShareToast(title, body, imageDataUrl) {
+  function showShareToast(title, body, imageDataUrl, openUrl) {
     const el = document.getElementById("shareToast");
+    const card = document.getElementById("shareToastCard");
     const t = document.getElementById("shareToastTitle");
     const b = document.getElementById("shareToastBody");
     const k = document.getElementById("shareToastKicker");
@@ -695,6 +727,10 @@
     if (k) k.textContent = "Flappy Bird";
     t.textContent = title;
     b.textContent = body;
+    if (card && openUrl) {
+      card.setAttribute("href", openUrl);
+      card.setAttribute("title", "Open Flappy Bird");
+    }
     if (img) {
       if (imageDataUrl) {
         img.src = imageDataUrl;
@@ -781,26 +817,30 @@
 
   function shareScore() {
     const pts = score | 0;
-    const text = buildShareText(pts);
+    const openUrl = playSiteUrl();
+    // Share URL for the card click-through = the site currently being played.
+    // Keep score as a query hint; openUrl/link stay on the play page itself.
     const url = gameShareUrl(pts);
+    const text = buildShareText(pts, openUrl);
     SFX.swoosh();
     canvasShareArtifacts(function (file, dataUrl) {
       const card = buildShareCard(pts, url, text, dataUrl);
-      showShareToast((pts | 0) + " pts", text, dataUrl);
+      showShareToast((pts | 0) + " pts", text, dataUrl, openUrl);
       emitShareToHost(card, file);
 
       const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+      // Web Share `url` must be the play site so recipients/cards open the game.
       const payload = {
         title: "Flappy Bird — " + (pts | 0) + " pts",
         text: text,
-        url: url
+        url: openUrl
       };
       // Prefer screenshot file so share-as-new-message / OS share sheets show a real card image.
       if (canShare && file && typeof navigator.canShare === "function") {
         const withFile = {
           title: payload.title,
           text: text,
-          url: url,
+          url: openUrl,
           files: [file]
         };
         if (navigator.canShare(withFile)) {
@@ -820,7 +860,8 @@
     const ok = function () {
       const pts = card && typeof card.score === "number" ? card.score : (score | 0);
       const shot = card && card.imageDataUrl ? card.imageDataUrl : null;
-      showShareToast((pts | 0) + " pts", text, shot);
+      const openUrl = (card && (card.openUrl || card.link || card.href)) || playSiteUrl();
+      showShareToast((pts | 0) + " pts", text, shot, openUrl);
     };
     if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(ok).catch(function () { legacyCopy(text); ok(); });
