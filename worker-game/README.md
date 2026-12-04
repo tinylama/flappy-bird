@@ -1,78 +1,60 @@
-# Flappy Bird — Workers Static Assets host (spike)
+# Flappy Workers spike — game host + anonymous analytics
 
-Serve the repo’s playable Flappy Bird HTML from **Cloudflare Workers Static Assets** on a hostname under an **existing Cloudflare zone** you choose.
+Two separate Workers on an **existing Cloudflare zone** (optional subdomains):
 
-| In scope | Out of scope |
-|----------|----------------|
-| Sync game HTML → Worker assets | D1 / global leaderboard / usernames |
-| List CF zones → pick one | Registering or buying a domain |
-| Optional subdomain (or zone apex) | Creating Cloudflare API tokens |
-| Attach Workers **Custom Domain** + deploy | Changing GitHub Pages / merging to `main` |
+| Worker | Dir | Role |
+|--------|-----|------|
+| `flappy-bird-game` | `worker-game/` | Static Assets: playable HTML |
+| `flappy-bird-analytics` | `worker-analytics/` | D1 runs + best-by-anon-id + dashboard |
 
-In-game high score stays **`localStorage` only** (same as the static remake).
+**Source game files are not edited.** `sync-assets.mjs` copies `docs/index.html` into `public/` and injects an invisible sidecar. In-game scoreboard / localStorage best UX is unchanged; cloud best upgrades silently if higher.
 
-## Layout
+## Perf / privacy (player path)
 
+- Analytics + best backup/restore use **sendBeacon / keepalive fetch** only — **never awaited** by the game loop.
+- Silent fail: no player errors, no blocking retries, no console noise.
+- Game always starts from **local** best; cloud `GET /v1/me/best` may upgrade later.
+- Client body: **anon id + game events only** (score, session_ms, death, flaps, client_ts). **No IP/geo.**
+- Worker derives `CF-Connecting-IP` + `request.cf` (country/region/city/colo/asn) and UA → device/browser **server-side**.
+
+## Anonymous ID
+
+1. Reuse `localStorage.flappyAnalyticsAnonId` if present.
+2. Else SHA-256 fingerprint (UA, language, platform, screen, timezone, …) → UUID-shaped id, persisted.
+3. Else `crypto.randomUUID()` / `getRandomValues`, persisted.
+4. **No usernames.**
+
+## Schema (D1 `flappy-analytics`)
+
+- `runs` — game fields from client; `client_ip`, `country`, `region`, `city`, `colo`, `asn`, `device_type`, `browser` from Worker request
+- `player_bests` — anon_id PK, best_score, last_ip/country, device/browser (silent restore source)
+
+## Dashboard (`https://<analytics-host>/`)
+
+KPIs (runs, players, avg/max score, avg session, avg flaps), charts (runs/day, score histogram, death cause, devices, **countries**), high-score table (masked anon + country).
+
+## Local
+
+```bash
+# Analytics API + dashboard
+cd worker-analytics
+npm install
+npm run db:migrate:local
+npm run dev   # usually :8787
+
+# Game host (other terminal) — point sidecar at analytics
+cd worker-game
+npm install
+FLAPPY_ANALYTICS_URL=http://127.0.0.1:8787 npm run sync
+npm run dev -- --port 8788
 ```
-worker-game/
-  public/           # filled by sync (gitignored HTML copies)
-  scripts/
-    sync-assets.mjs # copies docs/index.html → public/
-    setup.mjs       # token → list zones → subdomain → deploy
-  wrangler.jsonc    # assets-only Worker (routes written by setup)
-  .env.example      # PASTE API token placeholder
-```
 
-## Local preview (no Cloudflare account)
+## Deploy (both workers)
 
 ```bash
 cd worker-game
-npm install
-npm run sync
-npm run dev
+cp .env.example .env   # paste CLOUDFLARE_API_TOKEN
+npm run setup          # list zones → game + analytics subdomains → D1 → deploy both
 ```
 
-Open the printed URL (usually `http://127.0.0.1:8787/`).
-
-## Deploy to your zone (setup script)
-
-1. Create an API token **yourself** in the [Cloudflare dashboard](https://dash.cloudflare.com/profile/api-tokens)  
-   (script **never** creates tokens). Suggested permissions are listed in `.env.example`.
-2. Copy the paste placeholder and fill it in:
-
-```bash
-cp .env.example .env
-# edit .env → paste CLOUDFLARE_API_TOKEN=...
-```
-
-3. Run setup:
-
-```bash
-npm run setup
-```
-
-The script will:
-
-1. Verify the token  
-2. Resolve your account  
-3. **List existing zones** and ask you to pick one (no domain registration)  
-4. Ask for an **optional subdomain** (blank = apex `example.com`, or e.g. `play` → `play.example.com`)  
-5. Sync game files, write a Workers Custom Domain route into `wrangler.jsonc`, and `wrangler deploy`
-
-After success, the game is at `https://<hostname>/` (and `/flappy-bird.html`).
-
-### npm scripts
-
-| Script | What it does |
-|--------|----------------|
-| `npm run sync` | Copy `docs/index.html` into `public/` |
-| `npm run dev` | Local `wrangler dev` (after sync) |
-| `npm run setup` | Interactive zone attach + deploy |
-| `npm run deploy` | Deploy current wrangler config (token via env) |
-
-## Notes / blockers
-
-- Custom Domains need an **active zone already on Cloudflare**. Conflicting CNAME/DNS on the chosen hostname can make attach fail — remove or replace the record first.
-- Token must include Workers edit + zone read + Workers Routes write (see `.env.example`).
-- This spike does **not** alter `docs/` GitHub Pages content or CI.
-- Free Workers request limits apply to every asset hit once deployed.
+Does **not** merge to main, touch GitHub Pages, register domains, or create tokens.
