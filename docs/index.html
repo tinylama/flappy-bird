@@ -80,15 +80,8 @@
       letter-spacing: 0.01em;
       text-align: left;
       border: 1px solid rgba(244, 240, 230, 0.12);
-      pointer-events: auto;
-      cursor: pointer;
-      text-decoration: none;
-      display: block;
-      color: inherit;
-    }
-    .share-toast-card:focus-visible {
-      outline: 2px solid rgba(244, 240, 230, 0.55);
-      outline-offset: 2px;
+      /* Toast is preview-only; do not steal clicks near Share/Play/Score. */
+      pointer-events: none;
     }
     .share-toast-shot {
       display: block;
@@ -128,14 +121,14 @@
   <div id="app">
     <canvas id="game" width="576" height="1024"></canvas>
     <div id="shareToast" class="share-toast" aria-live="polite" hidden>
-      <a id="shareToastCard" class="share-toast-card" role="status" href="https://tinylama.github.io/flappy-bird/" target="_blank" rel="noopener noreferrer">
-        <img id="shareToastShot" class="share-toast-shot" alt="Flappy Bird score screenshot" hidden />
+      <div id="shareToastCard" class="share-toast-card" role="status">
+        <img id="shareToastShot" class="share-toast-shot" alt="" hidden />
         <div class="share-toast-copy">
           <p class="share-toast-kicker" id="shareToastKicker">Flappy Bird</p>
           <p class="share-toast-title" id="shareToastTitle">Score shared</p>
-          <p class="share-toast-body" id="shareToastBody">Screenshot + score ready for a new message.</p>
+          <p class="share-toast-body" id="shareToastBody">Score ready to share.</p>
         </div>
-      </a>
+      </div>
     </div>
   </div>
   <script>
@@ -687,11 +680,11 @@
 
   function buildShareText(pts, playUrl) {
     const n = pts | 0;
-    // Distinct from the host default “I'm G… zero points” template — score-only, no name.
+    // Score-only copy — no name, no screenshot mention. Play URL for card click-through.
     let line;
-    if (n <= 0) line = "Flappy Bird run complete — 0 points. Beat this screenshot?";
-    else if (n === 1) line = "Flappy Bird: 1 point on the board. Think you can top this screenshot?";
-    else line = "Flappy Bird: " + n + " points on the board. Think you can top this screenshot?";
+    if (n <= 0) line = "Flappy Bird: 0 points. Can you beat it?";
+    else if (n === 1) line = "Flappy Bird: 1 point. Can you beat it?";
+    else line = "Flappy Bird: " + n + " points. Can you beat it?";
     return line + " Play here: " + playUrl;
   }
 
@@ -705,7 +698,7 @@
       subtitle: (pts | 0) + " pts",
       text: text,
       score: pts | 0,
-      // Hosts should use url/openUrl/link for card click-through to the live play site.
+      // Hosts should use url/openUrl/link for *shared* card click-through (not the in-game toast).
       url: url,
       openUrl: openUrl,
       link: openUrl,
@@ -716,9 +709,8 @@
     };
   }
 
-  function showShareToast(title, body, imageDataUrl, openUrl) {
+  function showShareToast(title, body, imageDataUrl) {
     const el = document.getElementById("shareToast");
-    const card = document.getElementById("shareToastCard");
     const t = document.getElementById("shareToastTitle");
     const b = document.getElementById("shareToastBody");
     const k = document.getElementById("shareToastKicker");
@@ -727,10 +719,6 @@
     if (k) k.textContent = "Flappy Bird";
     t.textContent = title;
     b.textContent = body;
-    if (card && openUrl) {
-      card.setAttribute("href", openUrl);
-      card.setAttribute("title", "Open Flappy Bird");
-    }
     if (img) {
       if (imageDataUrl) {
         img.src = imageDataUrl;
@@ -825,7 +813,7 @@
     SFX.swoosh();
     canvasShareArtifacts(function (file, dataUrl) {
       const card = buildShareCard(pts, url, text, dataUrl);
-      showShareToast((pts | 0) + " pts", text, dataUrl, openUrl);
+      showShareToast((pts | 0) + " pts", text, dataUrl);
       emitShareToHost(card, file);
 
       const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
@@ -860,8 +848,7 @@
     const ok = function () {
       const pts = card && typeof card.score === "number" ? card.score : (score | 0);
       const shot = card && card.imageDataUrl ? card.imageDataUrl : null;
-      const openUrl = (card && (card.openUrl || card.link || card.href)) || playSiteUrl();
-      showShareToast((pts | 0) + " pts", text, shot, openUrl);
+      showShareToast((pts | 0) + " pts", text, shot);
     };
     if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(ok).catch(function () { legacyCopy(text); ok(); });
