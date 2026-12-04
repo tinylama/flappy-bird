@@ -672,24 +672,18 @@
     }
   }
 
-  function gameShareUrl(pts) {
-    const base = playSiteUrl();
-    const join = base.indexOf("?") >= 0 ? "&" : "?";
-    return base + join + "score=" + encodeURIComponent(String(pts | 0));
-  }
 
-  function buildShareText(pts, playUrl) {
+  function buildShareText(pts) {
     const n = pts | 0;
-    // Score-only copy — no name, no screenshot mention. Play URL for card click-through.
-    let line;
-    if (n <= 0) line = "Flappy Bird: 0 points. Can you beat it?";
-    else if (n === 1) line = "Flappy Bird: 1 point. Can you beat it?";
-    else line = "Flappy Bird: " + n + " points. Can you beat it?";
-    return line + " Play here: " + playUrl;
+    // Score-only copy — no name, no screenshot mention, no embedded URL
+    // (URL goes only in Web Share / card `url` so hosts don't show two links).
+    if (n <= 0) return "Flappy Bird: 0 points. Can you beat it?";
+    if (n === 1) return "Flappy Bird: 1 point. Can you beat it?";
+    return "Flappy Bird: " + n + " points. Can you beat it?";
   }
 
-  function buildShareCard(pts, url, text, imageDataUrl) {
-    const openUrl = playSiteUrl();
+  function buildShareCard(pts, playUrl, text, imageDataUrl) {
+    // One play-site URL only — duplicated url/openUrl fields must match.
     return {
       source: "flappy-bird",
       type: "share-as-new-message",
@@ -698,11 +692,11 @@
       subtitle: (pts | 0) + " pts",
       text: text,
       score: pts | 0,
-      // Hosts should use url/openUrl/link for *shared* card click-through (not the in-game toast).
-      url: url,
-      openUrl: openUrl,
-      link: openUrl,
-      href: openUrl,
+      // Hosts use this single URL for shared-card click-through (not the in-game toast).
+      url: playUrl,
+      openUrl: playUrl,
+      link: playUrl,
+      href: playUrl,
       imageDataUrl: imageDataUrl || null,
       hasScreenshot: !!imageDataUrl,
       render: "card"
@@ -805,30 +799,27 @@
 
   function shareScore() {
     const pts = score | 0;
-    const openUrl = playSiteUrl();
-    // Share URL for the card click-through = the site currently being played.
-    // Keep score as a query hint; openUrl/link stay on the play page itself.
-    const url = gameShareUrl(pts);
-    const text = buildShareText(pts, openUrl);
+    // Single play-site URL for card click-through / Web Share `url` (not also in text).
+    const playUrl = playSiteUrl();
+    const text = buildShareText(pts);
     SFX.swoosh();
     canvasShareArtifacts(function (file, dataUrl) {
-      const card = buildShareCard(pts, url, text, dataUrl);
+      const card = buildShareCard(pts, playUrl, text, dataUrl);
       showShareToast((pts | 0) + " pts", text, dataUrl);
       emitShareToHost(card, file);
 
       const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
-      // Web Share `url` must be the play site so recipients/cards open the game.
       const payload = {
         title: "Flappy Bird — " + (pts | 0) + " pts",
         text: text,
-        url: openUrl
+        url: playUrl
       };
-      // Prefer screenshot file so share-as-new-message / OS share sheets show a real card image.
+      // Prefer screenshot file so share sheets / host cards can attach the image.
       if (canShare && file && typeof navigator.canShare === "function") {
         const withFile = {
           title: payload.title,
           text: text,
-          url: openUrl,
+          url: playUrl,
           files: [file]
         };
         if (navigator.canShare(withFile)) {
@@ -845,16 +836,19 @@
   }
 
   function copyShareText(text, card) {
+    // Clipboard has no separate url field — append the one play link once.
+    const playUrl = (card && (card.openUrl || card.url)) || playSiteUrl();
+    const clip = text + "\n" + playUrl;
     const ok = function () {
       const pts = card && typeof card.score === "number" ? card.score : (score | 0);
       const shot = card && card.imageDataUrl ? card.imageDataUrl : null;
       showShareToast((pts | 0) + " pts", text, shot);
     };
     if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(ok).catch(function () { legacyCopy(text); ok(); });
+      navigator.clipboard.writeText(clip).then(ok).catch(function () { legacyCopy(clip); ok(); });
       return;
     }
-    legacyCopy(text);
+    legacyCopy(clip);
     ok();
   }
 
