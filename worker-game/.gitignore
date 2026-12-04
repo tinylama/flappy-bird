@@ -1,0 +1,8 @@
+node_modules/
+.wrangler/
+.dev.vars
+.env
+.env.local
+public/index.html
+public/flappy-bird.html
+*.log
