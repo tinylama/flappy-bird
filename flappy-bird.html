@@ -675,11 +675,11 @@
 
   function buildShareText(pts) {
     const n = pts | 0;
-    // Score-only copy — no name, no screenshot mention, no embedded URL
+    // Score-only copy — no "Flappy Bird:" prefix, no name, no URL in text
     // (URL goes only in Web Share / card `url` so hosts don't show two links).
-    if (n <= 0) return "Flappy Bird: 0 points. Can you beat it?";
-    if (n === 1) return "Flappy Bird: 1 point. Can you beat it?";
-    return "Flappy Bird: " + n + " points. Can you beat it?";
+    if (n <= 0) return "0 points. Can you beat it?";
+    if (n === 1) return "1 point. Can you beat it?";
+    return n + " points. Can you beat it?";
   }
 
   function buildShareCard(pts, playUrl, text, imageDataUrl) {
