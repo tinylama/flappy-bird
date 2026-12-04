@@ -37,6 +37,7 @@
         env(safe-area-inset-bottom, 0px)
         env(safe-area-inset-left, 0px);
     }
+    #app > canvas { position: relative; z-index: 1; }
     canvas {
       display: block;
       image-rendering: pixelated;
@@ -44,10 +45,55 @@
       touch-action: none;
       cursor: pointer;
     }
+    .share-toast {
+      position: absolute;
+      left: 0; right: 0; bottom: 12%;
+      display: flex;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 5;
+      opacity: 0;
+      transform: translateY(10px) scale(0.98);
+      transition: opacity 220ms ease, transform 280ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    .share-toast.is-open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    .share-toast-card {
+      min-width: 200px;
+      max-width: min(280px, 86vw);
+      padding: 14px 18px 16px;
+      border-radius: 14px;
+      background: rgba(18, 18, 22, 0.92);
+      color: #f4f0e6;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.35);
+      font-family: "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      letter-spacing: 0.01em;
+      text-align: center;
+    }
+    .share-toast-title {
+      font-size: 13px;
+      font-weight: 650;
+      margin-bottom: 4px;
+    }
+    .share-toast-body {
+      font-size: 12px;
+      line-height: 1.35;
+      color: rgba(244, 240, 230, 0.78);
+    }
   </style>
 </head>
 <body>
-  <div id="app"><canvas id="game" width="576" height="1024"></canvas></div>
+  <div id="app">
+    <canvas id="game" width="576" height="1024"></canvas>
+    <div id="shareToast" class="share-toast" aria-live="polite" hidden>
+      <div class="share-toast-card">
+        <p class="share-toast-title" id="shareToastTitle">Copied</p>
+        <p class="share-toast-body" id="shareToastBody">Score and link ready to paste.</p>
+      </div>
+    </div>
+  </div>
   <script>
 (function () {
   "use strict";
@@ -80,7 +126,8 @@
   const PIPE_SPACING = PIPE_SPACING_GAP + PIPE_W; // 157 leading→leading
   const PIPE_Y_MIN = 180;
   const PIPE_Y_MAX = 360;                 // lower-pipe top (gapTop = pipeY - PIPE_GAP)
-  const FIRST_PIPE_X = W + 40;
+  // dbird / APK warmup: first scoring pipe leading edge ~414 after hidden-pipe countdown
+  const FIRST_PIPE_X = 414;
 
   // ===== Bird — collider 20×20 at play x=80 (THEN00P Bird.init) =====
   const BIRD_X = 80;            // collider left during play
@@ -145,15 +192,18 @@
   }
 
   // ===== Audio: synth recreations only (no copyrighted samples) =====
-  // Gain staging for phone speakers (hot peaks clip) while keeping punch.
-  // Relative mix per flappy-sfx-reference-spec: hit > wing > point > die; swoosh = UI bed.
+  // FB-23: closer spectral / envelope / stereo fidelity vs flappy-sfx-reference-spec.
+  // Still original synthesis — no OGG/WAV redistributed (copyright-intentional gap).
+  // Mix: hit > wing > point > die; swoosh = dark UI bed. MASTER_GAIN 0.46 + limiter.
   let AC = null;
   let master = null;
-  let noiseBuf = null;
-  let muted = false;
+  let noiseBuf = null;   // white
+  let brownBuf = null;   // integrated brown (~1/f^2) for swoosh / thud body
+  let pinkBuf = null;    // approx pink (~1/f) for hit scrape
+  let wingWave = null;   // soft hollow partials around 300–500 Hz
   let audioUnlocked = false;
   const MASTER_GAIN = 0.46;
-  try { muted = localStorage.getItem("flappyClassicMuted") === "1"; } catch (e) {}
+  // No keyboard mute (not in original). Browser/OS volume only.
 
   function softClipCurve(n) {
     const c = new Float32Array(n);
@@ -162,6 +212,46 @@
       c[i] = Math.tanh(x * 1.4) / Math.tanh(1.4);
     }
     return c;
+  }
+
+  function fillNoiseBuffers(sr) {
+    const n = sr;
+    noiseBuf = AC.createBuffer(1, n, n);
+    brownBuf = AC.createBuffer(1, n, n);
+    pinkBuf = AC.createBuffer(1, n, n);
+    const w = noiseBuf.getChannelData(0);
+    const b = brownBuf.getChannelData(0);
+    const p = pinkBuf.getChannelData(0);
+    let brown = 0;
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    for (let i = 0; i < n; i++) {
+      const white = Math.random() * 2 - 1;
+      w[i] = white;
+      brown = (brown + white * 0.02) * 0.998;
+      b[i] = Math.max(-1, Math.min(1, brown * 3.5));
+      // Paul Kellet pink approx
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      p[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+      b6 = white * 0.115926;
+    }
+  }
+
+  function makeWingWave() {
+    // Soft triangle-ish with a few nearby partials (hollow mid chirp, not buzz-saw).
+    const N = 32;
+    const real = new Float32Array(N);
+    const imag = new Float32Array(N);
+    real[1] = 0.92;
+    real[2] = 0.28;
+    real[3] = 0.12;
+    real[4] = 0.05;
+    real[5] = 0.02;
+    return AC.createPeriodicWave(real, imag, { disableNormalization: false });
   }
 
   function unlockSilent() {
@@ -182,7 +272,7 @@
       if (!C) return null;
       AC = new C();
       master = AC.createGain();
-      master.gain.value = muted ? 0 : MASTER_GAIN;
+      master.gain.value = MASTER_GAIN;
       const comp = AC.createDynamicsCompressor();
       comp.threshold.value = -20;
       comp.knee.value = 10;
@@ -195,45 +285,97 @@
       master.connect(comp);
       comp.connect(lim);
       lim.connect(AC.destination);
-      const n = AC.sampleRate;
-      noiseBuf = AC.createBuffer(1, n, n);
-      const d = noiseBuf.getChannelData(0);
-      for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+      fillNoiseBuffers(AC.sampleRate);
+      wingWave = makeWingWave();
     }
     if (AC.state === "suspended") AC.resume();
     unlockSilent();
     return AC;
   }
 
-  function envGain(t, a, peak, d) {
+  // dest: optional AudioNode (default master). Supports multi-stage: attack → optional hold → decay.
+  function envGain(t, a, peak, d, dest, hold) {
     const g = AC.createGain();
+    const pk = Math.max(0.0001, peak);
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(Math.max(0.0001, peak), t + Math.max(0.001, a));
-    g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
-    g.connect(master);
+    g.gain.exponentialRampToValueAtTime(pk, t + Math.max(0.001, a));
+    const h = hold || 0;
+    if (h > 0) g.gain.setValueAtTime(pk, t + a + h);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + a + h + d);
+    g.connect(dest || master);
     return g;
   }
 
-  // glide: "exp" (default) or "lin" — die wants a near-linear falling whee
-  function tone(type, f0, f1, at, a, peak, d, glide) {
-    const t = AC.currentTime + at;
-    const o = AC.createOscillator();
-    o.type = type;
-    o.frequency.setValueAtTime(f0, t);
-    if (f1 && f1 !== f0) {
-      const end = t + a + d;
-      if (glide === "lin") o.frequency.linearRampToValueAtTime(f1, end);
-      else o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), end);
+  // Stereo bed for cues that were stereo in the analyzed WAVs (near-mono correlated + tiny Haas).
+  function stereoBus(pan, delaySec) {
+    const merger = AC.createChannelMerger(2);
+    const out = AC.createGain();
+    out.gain.value = 1;
+    merger.connect(out);
+    out.connect(master);
+    const L = AC.createGain();
+    const R = AC.createGain();
+    const p = pan == null ? 0 : pan;
+    const pl = Math.cos((p + 1) * Math.PI / 4);
+    const pr = Math.sin((p + 1) * Math.PI / 4);
+    L.gain.value = pl;
+    R.gain.value = pr;
+    L.connect(merger, 0, 0);
+    if (delaySec && delaySec > 0) {
+      const dly = AC.createDelay(0.05);
+      dly.delayTime.value = delaySec;
+      R.connect(dly);
+      dly.connect(merger, 0, 1);
+    } else {
+      R.connect(merger, 0, 1);
     }
-    o.connect(envGain(t, a, peak, d));
-    o.start(t);
-    o.stop(t + a + d + 0.05);
+    const sum = AC.createGain();
+    sum.gain.value = 1;
+    sum.connect(L);
+    sum.connect(R);
+    return sum;
   }
 
-  function hiss(type, freqs, q, at, a, peak, d) {
+  // glide: "exp" (default) or "lin" — die wants a near-linear falling whee
+  // opts: { filter, panBus, hold }
+  function tone(type, f0, f1, at, a, peak, d, glide, opts) {
+    const o = opts || {};
+    const t = AC.currentTime + at;
+    const osc = AC.createOscillator();
+    if (type === "custom" && wingWave) osc.setPeriodicWave(wingWave);
+    else osc.type = type === "custom" ? "triangle" : type;
+    osc.frequency.setValueAtTime(f0, t);
+    if (f1 && f1 !== f0) {
+      const end = t + a + (o.hold || 0) + d;
+      if (glide === "lin") osc.frequency.linearRampToValueAtTime(f1, end);
+      else osc.frequency.exponentialRampToValueAtTime(Math.max(1, f1), end);
+    }
+    let node = osc;
+    if (o.filter) {
+      const f = AC.createBiquadFilter();
+      f.type = o.filter.type || "lowpass";
+      f.Q.value = o.filter.q || 0.7;
+      const ff = o.filter.freqs;
+      f.frequency.setValueAtTime(ff[0], t);
+      for (let i = 1; i < ff.length; i++) {
+        f.frequency.exponentialRampToValueAtTime(ff[i], t + ((a + d) * i) / (ff.length - 1));
+      }
+      osc.connect(f);
+      node = f;
+    }
+    const bus = o.panBus || master;
+    node.connect(envGain(t, a, peak, d, bus, o.hold));
+    osc.start(t);
+    osc.stop(t + a + (o.hold || 0) + d + 0.05);
+  }
+
+  // opts: { noise: "white"|"brown"|"pink", panBus, hold }
+  function hiss(type, freqs, q, at, a, peak, d, opts) {
+    const o = opts || {};
     const t = AC.currentTime + at;
     const s = AC.createBufferSource();
-    s.buffer = noiseBuf;
+    const src = o.noise === "brown" ? brownBuf : o.noise === "pink" ? pinkBuf : noiseBuf;
+    s.buffer = src || noiseBuf;
     const f = AC.createBiquadFilter();
     f.type = type;
     f.Q.value = q;
@@ -242,63 +384,73 @@
       f.frequency.exponentialRampToValueAtTime(freqs[i], t + ((a + d) * i) / (freqs.length - 1));
     }
     s.connect(f);
-    f.connect(envGain(t, a, peak, d));
-    s.start(t, Math.random() * 0.5);
-    s.stop(t + a + d + 0.05);
+    f.connect(envGain(t, a, peak, d, o.panBus || master, o.hold));
+    s.start(t, Math.random() * 0.45);
+    s.stop(t + a + (o.hold || 0) + d + 0.05);
   }
 
-  // Synth recipes tuned to flappy-sfx-reference-spec (Web Audio only; no OGG/APK samples).
-  // Mix order: hit > wing > point > die; swoosh = dark UI bed. MASTER_GAIN 0.46 + compressor.
   const SFX = {
     wing() {
       if (!ensureAudio()) return;
-      // Soft hollow fwip ~345 Hz (F4). Attack ~32 ms; body falls fast; quiet tail ~275 ms.
-      // Tiny pitch blip 380→345, then settle. Whisper band-limited noise under tone.
-      tone("triangle", 380, 345, 0, 0.032, 0.148, 0.085);
-      tone("sine", 345, 338, 0.008, 0.028, 0.062, 0.12);
-      tone("triangle", 345, 340, 0.06, 0.02, 0.032, 0.2); // quiet tail
-      hiss("bandpass", [950, 720], 0.85, 0, 0.025, 0.048, 0.09);
-      hiss("lowpass", [1000, 650], 0.55, 0.03, 0.04, 0.022, 0.16);
+      // Soft hollow fwip ~345 Hz. Attack ~32 ms; brief pitch wander then settle; tail ~275 ms.
+      // Custom partials + lightly filtered square body + whisper noise (mono — original wing is mono).
+      tone("custom", 420, 345, 0, 0.032, 0.14, 0.09);
+      tone("triangle", 380, 345, 0.004, 0.03, 0.085, 0.1);
+      tone("sine", 345, 338, 0.01, 0.028, 0.055, 0.14);
+      tone("custom", 345, 340, 0.055, 0.02, 0.03, 0.2); // quiet tail
+      tone("square", 345, 340, 0, 0.028, 0.028, 0.07, "exp", {
+        filter: { type: "lowpass", freqs: [900, 650], q: 0.6 },
+      });
+      hiss("bandpass", [950, 720, 520], 0.9, 0, 0.025, 0.042, 0.1, { noise: "pink" });
+      hiss("lowpass", [1100, 700], 0.5, 0.025, 0.04, 0.02, 0.16);
     },
     point() {
       if (!ensureAudio()) return;
-      // Bright clean two-step chime: ~1661 Hz (A♭6) → ~2093 Hz (C7), major third.
-      // Near-sine; optional 2nd harmonic −20 dB; weak ~5 kHz sparkle on note A only.
-      tone("sine", 1661, 1661, 0, 0.008, 0.16, 0.118);
-      tone("sine", 3322, 3322, 0, 0.006, 0.016, 0.07);
-      tone("sine", 4983, 4983, 0, 0.005, 0.01, 0.045);
-      tone("sine", 2093, 2093, 0.118, 0.01, 0.175, 0.62);
+      // Bright clean two-step chime: ~1661 → ~2093 Hz (major third). Stereo, near-sine.
+      // A fades as B takes over ~118 ms; B long decay; −20 dB 2nd harm; ~5 kHz A-only sparkle.
+      const bus = stereoBus(0.08, 0.007);
+      tone("sine", 1661, 1661, 0, 0.008, 0.155, 0.12, "exp", { panBus: bus });
+      tone("sine", 3322, 3322, 0, 0.006, 0.015, 0.07, "exp", { panBus: bus });
+      tone("sine", 4983, 4983, 0, 0.005, 0.009, 0.045, "exp", { panBus: bus });
+      tone("sine", 2093, 2093, 0.118, 0.01, 0.17, 0.65, "exp", { panBus: bus });
+      tone("sine", 4186, 4186, 0.12, 0.008, 0.012, 0.35, "exp", { panBus: bus });
     },
     hit() {
       if (!ensureAudio()) return;
-      // Loudest: onset click + late-peaking metallic crunch (~80–100 ms) + low thud.
-      hiss("bandpass", [2400, 1900], 0.95, 0, 0.003, 0.4, 0.035);
-      hiss("bandpass", [2100, 1600], 1.35, 0.02, 0.075, 0.5, 0.26);
-      tone("sine", 155, 105, 0.015, 0.035, 0.32, 0.085);
-      tone("triangle", 125, 85, 0.025, 0.045, 0.16, 0.12);
+      // Loudest: <20 ms click + late crunch body (~80–100 ms peak) + 100–300 Hz thud + 1–3 kHz scrape.
+      const bus = stereoBus(-0.05, 0.005);
+      hiss("bandpass", [3200, 1800], 0.7, 0, 0.002, 0.38, 0.018, { noise: "white", panBus: bus });
+      hiss("highpass", [800, 400], 0.5, 0, 0.003, 0.22, 0.025, { noise: "pink", panBus: bus });
+      // Late-peaking metallic crunch (~45% energy 1–3 kHz)
+      hiss("bandpass", [2400, 2000, 1500], 1.4, 0.02, 0.08, 0.5, 0.24, { noise: "pink", panBus: bus });
+      hiss("bandpass", [1800, 2200, 1600], 1.1, 0.04, 0.07, 0.28, 0.22, { noise: "white", panBus: bus });
+      // Low thud / body (~39% in 100–300 Hz)
+      tone("sine", 160, 110, 0.015, 0.04, 0.3, 0.09, "exp", { panBus: bus });
+      tone("triangle", 130, 90, 0.03, 0.05, 0.15, 0.12, "exp", { panBus: bus });
+      hiss("lowpass", [280, 160], 0.6, 0.01, 0.05, 0.12, 0.18, { noise: "brown", panBus: bus });
     },
     die() {
       if (!ensureAudio()) return;
-      // Soft falling whee: linear glide ~780→430 Hz over ~0.65 s; swell then fade.
-      // Breathy noise under tone (−12…−18 dB); quieter than hit/wing.
-      tone("triangle", 780, 435, 0, 0.16, 0.095, 0.52, "lin");
-      tone("sine", 775, 430, 0.025, 0.15, 0.055, 0.5, "lin");
-      hiss("lowpass", [1300, 900, 550], 0.65, 0.04, 0.14, 0.04, 0.48);
-      hiss("bandpass", [700, 500], 0.7, 0.08, 0.12, 0.022, 0.4);
+      // Soft falling whee: linear ~780→430 over ~0.65 s; swell ~160 ms; breathy; quieter than wing.
+      const bus = stereoBus(0.04, 0.009);
+      tone("triangle", 780, 435, 0, 0.16, 0.09, 0.52, "lin", { panBus: bus });
+      tone("sine", 775, 430, 0.02, 0.15, 0.05, 0.5, "lin", { panBus: bus });
+      tone("sine", 790, 440, 0.04, 0.14, 0.028, 0.48, "lin", {
+        panBus: bus,
+        filter: { type: "lowpass", freqs: [1400, 800], q: 0.5 },
+      });
+      hiss("lowpass", [1400, 1000, 550], 0.6, 0.04, 0.14, 0.036, 0.48, { noise: "pink", panBus: bus });
+      hiss("bandpass", [700, 500, 400], 0.7, 0.08, 0.12, 0.02, 0.4, { noise: "white", panBus: bus });
     },
     swoosh() {
       if (!ensureAudio()) return;
-      // Dark UI whoosh ~0.5 s — energy mostly <300 Hz; soft under flap/hit.
-      hiss("lowpass", [200, 340, 160], 0.5, 0, 0.055, 0.22, 0.4);
-      hiss("bandpass", [140, 180, 110], 0.85, 0.025, 0.06, 0.12, 0.35);
+      // Dark UI whoosh ~0.5 s — ~70% energy 100–300 Hz; brownish, soft stereo width.
+      const bus = stereoBus(0.12, 0.012);
+      hiss("lowpass", [180, 320, 140], 0.45, 0, 0.055, 0.2, 0.4, { noise: "brown", panBus: bus });
+      hiss("bandpass", [130, 190, 100], 0.8, 0.02, 0.06, 0.11, 0.36, { noise: "brown", panBus: bus });
+      hiss("lowpass", [90, 120, 70], 0.4, 0.03, 0.08, 0.06, 0.35, { noise: "pink", panBus: bus });
     },
   };
-
-  function setMuted(m) {
-    muted = m;
-    if (master) master.gain.value = muted ? 0 : MASTER_GAIN;
-    try { localStorage.setItem("flappyClassicMuted", muted ? "1" : "0"); } catch (e) {}
-  }
 
   // ===== Persistent best =====
   let best = 0;
@@ -314,7 +466,8 @@
   let state = ST.TITLE;
   let skin = "yellow";
   let night = false;
-  let gamesStarted = 0;       // 0 → first run stays yellow+day default
+  let coldStart = true;       // first title: yellow+day; later menu resets re-roll like decomp
+  let gamesStarted = 0;
   let clock = 0;
   let scroll = 0;
   let prevScroll = 0;
@@ -327,7 +480,11 @@
   let pipes = [];
   let score = 0;
   let playT = 0;
-  let flash = 0;
+  let flash = 0;              // white plate alpha (hit flash)
+  let shakeT = 0;             // frames remaining
+  let shakeX = 0;
+  let shakeY = 0;
+  let flapSparks = [];        // blink particles on flap
   let fade = null;
   let panelOpen = false;
   let paused = false;
@@ -336,12 +493,20 @@
   let holdFired = false;
   let lastTouchTs = 0;
   let activePointerId = null;
+  let shareToastTimer = null;
   // Visual sprite sizes stay atlas-true; hit testing uses pads below.
   const PAUSE_BTN = { x: W - 10 - 26, y: 10, w: 26, h: 28 };
   const RESUME_BTN = { x: (W - 26) >> 1, y: (PLAY_H - 28) >> 1, w: 26, h: 28 };
   const BTN_HIT_PAD = 10;   // Play / Score / OK fat-finger pad
   const PAUSE_HIT_PAD = 16; // tiny pause/resume sprites
-  const dead = { t: 0, byPipe: false, landed: false, landedT: 0, dieAt: -1, uiT: -1, disp: 0, countTick: 0, countDone: false, doneT: 0, newBest: false, bestBefore: 0, blinks: [], blinkT: 0, sfxBanner: false, sfxPanel: false };
+  const dead = {
+    t: 0, byPipe: false, landed: false, landedT: 0, dieAt: -1, uiT: -1,
+    disp: 0, countTick: 0, countDone: false, doneT: 0, newBest: false, bestBefore: 0,
+    blinks: [], blinkT: 0, sfxBanner: false, sfxPanel: false,
+    // GameOverScreen: physics bounce into y=130; ScorePanel: quint-out 504→193
+    bannerY: -1, bannerV: -2, bannerG: 0.25, bannerA: 0,
+    panelY: 504, panelT: 0
+  };
 
   const WING_SEQ = [0, 1, 2, 1];
 
@@ -354,17 +519,17 @@
     return null;
   }
 
-  // Android / late-iOS (v1.2+): yellow/blue/red + day/night are original.
-  // Title / cold start → always yellow + daylight.
-  // Each new run (Get Ready) → random bird + ~40% night (decomp: random%10 <= 3).
+  // Decomp Bird.init + resetGameState: re-roll color every menu reset; day if random%10 > 3.
+  // Cold start may still force yellow+day once (brand baseline / preferences).
   function rollWorld(mode) {
-    if (mode === "title") {
+    if (mode === "title" && coldStart) {
       skin = "yellow";
       night = false;
+      coldStart = false;
       return;
     }
     skin = SKIN_NAMES[Math.floor(Math.random() * 3)];
-    night = (Math.floor(Math.random() * 10) <= 3);
+    night = !(Math.floor(Math.random() * 10) > 3);
   }
 
   function resetBird(y) {
@@ -383,10 +548,10 @@
     state = ST.TITLE;
     paused = false;
     panelOpen = false;
-    // Cold start + every return to title: yellow bird, daylight (menu baseline).
     rollWorld("title");
     pipes = [];
     score = 0;
+    flapSparks = [];
     // title sprite is 48 tall at y=150; bird sits under it (THEN00P)
     resetBird(48 + 150 + 20);
     bird.x = (W - BIRD_CW) >> 1;
@@ -402,6 +567,8 @@
     score = 0;
     playT = 0;
     flash = 0;
+    shakeT = 0;
+    flapSparks = [];
     panelOpen = false;
     bird.x = BIRD_X;
     resetBird(READY_Y);
@@ -417,9 +584,25 @@
     playT = 0;
     bird.hovering = false;
     pipes = [];
-    landOff = 0;
+    // Keep land crawl continuity from ready; do not zero landOff.
     spawnPipe(scroll + FIRST_PIPE_X);
     doFlap();
+  }
+
+  function emitFlapSparks() {
+    // ParticleEmitter uses blink_* frames near the bird on flap.
+    const cx = bird.x + BIRD_CW / 2;
+    const cy = bird.y + BIRD_CH / 2 + (bird.hovering ? bird.hoverY : 0);
+    for (let i = 0; i < 3; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = 6 + Math.random() * 12;
+      flapSparks.push({
+        x: cx + Math.cos(a) * r,
+        y: cy + Math.sin(a) * r,
+        life: 0,
+        frame: 0
+      });
+    }
   }
 
   function doFlap() {
@@ -429,12 +612,15 @@
     bird.av = ROT_IMPULSE;
     bird.aa = ROT_ACCEL;
     SFX.wing();
+    emitFlapSparks();
   }
 
   function die(byPipe) {
     if (state !== ST.PLAY) return;
     state = ST.DEAD;
+    // startScreenShake → whiteFadeTrans 1→0 (type 11, ~1s) + light camera shake
     flash = 1;
+    shakeT = 18;
     SFX.hit();
     dead.t = 0;
     dead.byPipe = byPipe;
@@ -450,12 +636,21 @@
     dead.blinkT = 0;
     dead.sfxBanner = false;
     dead.sfxPanel = false;
+    dead.bannerY = -1;
+    dead.bannerV = -2;
+    dead.bannerG = 0.25;
+    dead.bannerA = 0;
+    dead.panelY = 504;
+    dead.panelT = 0;
     dead.bestBefore = best;
     dead.newBest = score > best;
     if (byPipe && bird.vy < 0) bird.vy = 0;
     if (score > best) {
       best = score;
-      try { localStorage.setItem("flappyClassicBest", String(best)); } catch (e) {}
+      try {
+        localStorage.setItem("flappyClassicBest", String(best));
+        localStorage.setItem("flappyBestIOS", String(best));
+      } catch (e) {}
     }
   }
 
@@ -479,38 +674,50 @@
     );
   }
 
-  // ===== Layout (atlas button sizes 116×70; share 80×28) =====
-  // Stack: banner → board → Share → matching Play|Score (early share + Android play/score).
+  // ===== Layout (atlas button sizes; ScorePanel targetY=(512-126)>>1=193; GO banner base 130) =====
+  // Stack: banner → board → Share|Menu → matching Play|Score (early share + Android play/score).
   const BTN_W = 116;
   const BTN_H = 70;
   const SHARE_W = 80;
   const SHARE_H = 28;
+  const MENU_W = 80;
+  const MENU_H = 28;
+  const RATE_W = 74;
+  const RATE_H = 48;
   const PANEL_W = 238;
   const PANEL_H = 126;
   const PANEL_X = Math.round((W - PANEL_W) / 2);
-  const PANEL_Y = 168;
-  const BANNER_Y = 92;
+  const PANEL_Y = 193;          // ScorePanel targetY
+  const BANNER_BASE_Y = 130;    // GameOverScreen draw: positionY + 130
   const TITLE_SPRITE_Y = 150;
-  // Share sits under the board; Play|Score drop a bit to keep an even stack.
-  const SHARE_Y = PANEL_Y + PANEL_H + 8; // 302
-  const BTN_Y = SHARE_Y + SHARE_H + 8;   // 338
+  const SMALL_GAP = 10;
+  // Share|Menu under board; Play|Score follow (Android used 340 without Share — we drop a bit)
+  const SHARE_Y = PANEL_Y + PANEL_H + 6; // 325
+  const BTN_Y = SHARE_Y + SHARE_H + 8;   // 361
   const BTN_GAP = 16;
   const BTN_LEFT = { x: (W - (BTN_W * 2 + BTN_GAP)) >> 1, y: BTN_Y, w: BTN_W, h: BTN_H };
   const BTN_RIGHT = { x: 0, y: BTN_Y, w: BTN_W, h: BTN_H };
   BTN_RIGHT.x = BTN_LEFT.x + BTN_W + BTN_GAP;
-  const SHARE_BTN = { x: (W - SHARE_W) >> 1, y: SHARE_Y, w: SHARE_W, h: SHARE_H };
-  // Title keeps Play|Score on the classic lower row (no Share on title).
-  const TITLE_BTN_Y = 310;
+  // Share | Menu under the board (Menu = visible title return path)
+  const SHARE_BTN = { x: (W - (SHARE_W + SMALL_GAP + MENU_W)) >> 1, y: SHARE_Y, w: SHARE_W, h: SHARE_H };
+  const MENU_BTN = { x: SHARE_BTN.x + SHARE_W + SMALL_GAP, y: SHARE_Y, w: MENU_W, h: MENU_H };
+  // Title: Rate @ y=270 (GameScene); Play|Score @ 340
+  const TITLE_BTN_Y = 340;
   const TITLE_BTN_LEFT = { x: BTN_LEFT.x, y: TITLE_BTN_Y, w: BTN_W, h: BTN_H };
   const TITLE_BTN_RIGHT = { x: BTN_RIGHT.x, y: TITLE_BTN_Y, w: BTN_W, h: BTN_H };
-  const SCORE_HOLD_MS = 550; // long-press Score on dead → title
-  // Panel digit slots (right-aligned into clear areas under SCORE / BEST labels).
-  const PANEL_SCORE_X = PANEL_X + PANEL_W - 22;
+  const RATE_BTN = { x: (W - RATE_W) >> 1, y: 270, w: RATE_W, h: RATE_H };
+  const COPYRIGHT_Y = 432;
+  const SCORE_HOLD_MS = 550; // long-press Score on dead → title (Menu is the primary path)
+  // Panel digit slots — ScorePanel renderScore at panelX+210 / +36 / +78
+  const PANEL_SCORE_X = PANEL_X + 210;
   const PANEL_SCORE_Y = 36;
   const PANEL_BEST_Y = 78;
-  // NEW tag sits left of BEST label — never covering the baked-in BEST text.
-  const PANEL_NEW_X = PANEL_X + 128;
-  const PANEL_NEW_Y = 57;
+  const PANEL_NEW_X = PANEL_X + 142;
+  const PANEL_NEW_Y = 60;
+  const SHARE_SITE = "https://tinylama.github.io/flappy-bird/";
+  // Historical App Store id (delisted; opens store page / “not available” as web Rate equiv)
+  const RATE_URL = "https://apps.apple.com/app/flappy-bird/id625257520";
+  const COPYRIGHT_URL = "https://en.wikipedia.org/wiki/Flappy_Bird";
 
   function inside(b, p) {
     return p && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
@@ -553,11 +760,18 @@
     if (fade || panelOpen) return [];
     if (paused && state === ST.PLAY) return [{ id: "resume", r: RESUME_BTN }];
     if (state === ST.PLAY && !paused) return [{ id: "pause", r: PAUSE_BTN }];
-    if (state === ST.TITLE) return [{ id: "play", r: TITLE_BTN_LEFT }, { id: "score", r: TITLE_BTN_RIGHT }];
-    // Dead: Share + matching Play|Score. Long-press Score (or Esc) → title.
+    if (state === ST.TITLE) {
+      return [
+        { id: "rate", r: RATE_BTN },
+        { id: "play", r: TITLE_BTN_LEFT },
+        { id: "score", r: TITLE_BTN_RIGHT }
+      ];
+    }
+    // Dead: Share|Menu + matching Play|Score. Long-press Score / Esc / Menu → title.
     if (deadButtonsLive()) {
       return [
         { id: "share", r: SHARE_BTN },
+        { id: "menu", r: MENU_BTN },
         { id: "play", r: BTN_LEFT },
         { id: "score", r: BTN_RIGHT }
       ];
@@ -565,22 +779,91 @@
     return [];
   }
 
-  function shareScore() {
-    const pts = state === ST.DEAD ? score : best;
-    const text = "OMG! I scored " + pts + " pts in Flappy Bird!";
-    SFX.swoosh();
-    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-      navigator.share({ text: text }).catch(function () { copyShareText(text); });
-      return;
+  function gameShareUrl() {
+    try {
+      if (typeof location !== "undefined" && location.href && /flappy-bird/i.test(location.pathname + location.href)) {
+        return String(location.href).split("#")[0].split("?")[0];
+      }
+    } catch (e) {}
+    return SHARE_SITE;
+  }
+
+  function buildShareText(pts) {
+    return "I just scored " + pts + " on Flappy Bird! Can you beat it? Play here: " + gameShareUrl();
+  }
+
+  function showShareToast(title, body) {
+    const el = document.getElementById("shareToast");
+    const t = document.getElementById("shareToastTitle");
+    const b = document.getElementById("shareToastBody");
+    if (!el || !t || !b) return;
+    t.textContent = title;
+    b.textContent = body;
+    el.hidden = false;
+    // restart CSS transition
+    el.classList.remove("is-open");
+    void el.offsetWidth;
+    el.classList.add("is-open");
+    if (shareToastTimer) clearTimeout(shareToastTimer);
+    shareToastTimer = setTimeout(function () {
+      el.classList.remove("is-open");
+      shareToastTimer = setTimeout(function () { el.hidden = true; shareToastTimer = null; }, 280);
+    }, 2200);
+  }
+
+  function canvasShareFile(done) {
+    try {
+      if (!canvas.toBlob) { done(null); return; }
+      canvas.toBlob(function (blob) {
+        if (!blob) { done(null); return; }
+        try {
+          done(new File([blob], "flappy-bird-score.png", { type: "image/png" }));
+        } catch (err) {
+          done(null);
+        }
+      }, "image/png");
+    } catch (e) {
+      done(null);
     }
-    copyShareText(text);
+  }
+
+  function shareScore() {
+    // Always the run score at Share tap (dead screen).
+    const pts = score | 0;
+    const text = buildShareText(pts);
+    const url = gameShareUrl();
+    SFX.swoosh();
+    canvasShareFile(function (file) {
+      const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+      const payload = { text: text, url: url, title: "Flappy Bird" };
+      if (canShare && file && typeof navigator.canShare === "function") {
+        const withFile = { text: text, url: url, title: "Flappy Bird", files: [file] };
+        if (navigator.canShare(withFile)) {
+          navigator.share(withFile).catch(function () { copyShareText(text); });
+          return;
+        }
+      }
+      if (canShare) {
+        navigator.share(payload).catch(function () { copyShareText(text); });
+        return;
+      }
+      copyShareText(text);
+    });
   }
 
   function copyShareText(text) {
+    const ok = function () {
+      showShareToast("Copied to clipboard", "Score and link ready to paste.");
+    };
     if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).catch(function () {});
+      navigator.clipboard.writeText(text).then(ok).catch(function () { legacyCopy(text); ok(); });
       return;
     }
+    legacyCopy(text);
+    ok();
+  }
+
+  function legacyCopy(text) {
     try {
       const ta = document.createElement("textarea");
       ta.value = text;
@@ -592,6 +875,10 @@
       document.execCommand("copy");
       document.body.removeChild(ta);
     } catch (err) {}
+  }
+
+  function openExternal(url) {
+    try { window.open(url, "_blank", "noopener,noreferrer"); } catch (e) {}
   }
 
   function setPaused(v) {
@@ -613,18 +900,31 @@
       paused = false;
       startFade(enterReady);
     } else if (id === "score") {
+      // Web equiv of Game Center / Play Games leaderboards: local-best panel only.
+      // True Game Center is unavailable on the web (no fake stub).
       SFX.swoosh();
       panelOpen = true;
     } else if (id === "share") {
       shareScore();
-    } else if (id === "ok" || id === "title") {
+    } else if (id === "menu" || id === "ok" || id === "title") {
       goTitle();
+    } else if (id === "rate") {
+      SFX.swoosh();
+      openExternal(RATE_URL);
+    } else if (id === "copyright") {
+      SFX.swoosh();
+      openExternal(COPYRIGHT_URL);
     } else if (id === "pause") {
       setPaused(true);
     } else if (id === "resume") {
       paused = false;
       SFX.swoosh();
     }
+  }
+
+  function copyrightRect() {
+    const copy = spr("brand_copyright");
+    return { x: (W - copy.w) >> 1, y: COPYRIGHT_Y - copy.h, w: copy.w, h: copy.h };
   }
 
   function canvasPos(e) {
@@ -663,13 +963,13 @@
       return;
     }
     const pos = canvasPos(e);
-    // Pause / resume / menu hit targets take priority over flap (padded hitboxes)
+    // Pause / resume / chrome hit targets take priority over flap (padded hitboxes)
     for (const b of buttonsFor()) {
-      if ((b.id === "pause" || b.id === "resume" || b.id === "play" || b.id === "score" || b.id === "share" || b.id === "ok") && inside(btnHit(b), pos)) {
+      if ((b.id === "pause" || b.id === "resume" || b.id === "play" || b.id === "score" || b.id === "share" || b.id === "menu" || b.id === "rate" || b.id === "ok") && inside(btnHit(b), pos)) {
         pressed = b;
         holdFired = false;
         clearHold();
-        // Dead Score long-press → title (keeps Play|Score layout without tiny OK twin)
+        // Dead Score long-press → title (Menu is the primary visible path)
         if (b.id === "score" && state === ST.DEAD) {
           holdTimer = setTimeout(function () {
             holdTimer = null;
@@ -682,6 +982,11 @@
         try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
         return;
       }
+    }
+    if (state === ST.TITLE && inside(hitPad(copyrightRect(), 6), pos)) {
+      pressed = { id: "copyright", r: copyrightRect() };
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+      return;
     }
     // Full-canvas tap-to-flap (READY / PLAY). No tilt or swipe flight.
     if (paused) { primaryAction(); return; }
@@ -708,6 +1013,10 @@
       if (inside(hitPad(b.r, BTN_HIT_PAD), pos)) activate("ok");
       return;
     }
+    if (b.id === "copyright") {
+      if (inside(hitPad(b.r, 6), pos)) activate("copyright");
+      return;
+    }
     if (inside(btnHit(b), pos) && buttonsFor().some(function (x) { return x.id === b.id; })) activate(b.id);
   }, { passive: false });
   canvas.addEventListener("pointercancel", function (e) {
@@ -725,14 +1034,13 @@
   // Kill rubber-band scroll / pinch while playing full-bleed
   document.addEventListener("touchmove", function (e) { e.preventDefault(); }, { passive: false });
 
-  // Keyboard: Space/Enter flap; M mute; P/Esc pause. No B/N/S skin/sky helpers (web-chrome trim).
+  // Keyboard: Space/Enter flap; P/Esc pause. No mute key (not in original).
   window.addEventListener("keydown", function (e) {
     const code = e.code;
     const isFlapKey = code === "Space" || code === "ArrowUp" || code === "KeyW" || code === "Enter" || code === "NumpadEnter";
     if (isFlapKey || code === "KeyP" || code === "Escape") e.preventDefault();
     if (e.repeat) return;
     ensureAudio();
-    if (code === "KeyM") { setMuted(!muted); return; }
     if (fade) return;
     if (code === "KeyP" || code === "Escape") {
       if (state === ST.PLAY) { setPaused(!paused); return; }
@@ -774,13 +1082,30 @@
 
     if (paused) return;
 
-    // Scroll only while playing (not title/ready crawl)
-    if (state === ST.PLAY) {
-      scroll += SCROLL;
+    // Land crawl whenever gameSpeed would be 2 (title / ready / play) — GameScene always decrements landOffset
+    if (state === ST.TITLE || state === ST.READY || state === ST.PLAY) {
       landOff -= SCROLL;
       if (landOff <= -GROUND_PERIOD) landOff = 0;
     }
-    if (flash > 0) flash = Math.max(0, flash - DT / 0.85);
+    // World scroll (pipes) only while playing
+    if (state === ST.PLAY) scroll += SCROLL;
+
+    // White flash: quint ease-out 1→0 over ~1s (whiteFadeTrans type 11, intensity 1)
+    if (flash > 0) flash = Math.max(0, flash - DT / 1.0);
+    if (shakeT > 0) {
+      shakeT--;
+      const mag = Math.max(1, Math.ceil(shakeT / 4));
+      shakeX = (Math.random() * 2 - 1) * mag;
+      shakeY = (Math.random() * 2 - 1) * mag;
+    } else {
+      shakeX = 0;
+      shakeY = 0;
+    }
+    for (const s of flapSparks) {
+      s.life += DT;
+      s.frame = Math.min(2, Math.floor(s.life / 0.06));
+    }
+    flapSparks = flapSparks.filter(function (s) { return s.life < 0.3; });
 
     const diving = bird.rot > 45 && (state === ST.PLAY || state === ST.DEAD);
     if (state !== ST.DEAD && !diving) bird.wingClock += DT * (state === ST.PLAY ? 1.5 : 1);
@@ -841,8 +1166,21 @@
     if (dead.uiT >= 0) {
       dead.uiT += DT;
       if (!dead.sfxBanner) { dead.sfxBanner = true; SFX.swoosh(); }
-      if (!dead.sfxPanel && dead.uiT >= 0.5) { dead.sfxPanel = true; SFX.swoosh(); }
-      if (dead.uiT >= 1.0 && !dead.countDone) {
+      // GameOverScreen banner: velocity/gravity bounce until positionY >= 0
+      if (dead.bannerY < 0) {
+        dead.bannerY = (dead.bannerY + dead.bannerV) | 0;
+        dead.bannerV += dead.bannerG;
+      } else {
+        dead.bannerY = 0;
+      }
+      // Alpha: Transition type 11 (quint out) over 1.0s
+      dead.bannerA = easeOutQuint(clamp01(dead.uiT / 1.0));
+      // ScorePanel starts with GO (same run()); quint-out 504→193 over 0.5s
+      if (!dead.sfxPanel && dead.uiT >= 0.02) { dead.sfxPanel = true; SFX.swoosh(); }
+      dead.panelT = clamp01(dead.uiT / 0.5);
+      dead.panelY = Math.round(lerp(504, PANEL_Y, easeOutQuint(dead.panelT)));
+      // Count-up after panel lands (ScorePanel delay path ≈ after transition)
+      if (dead.uiT >= 0.55 && !dead.countDone) {
         dead.countTick++;
         if (dead.countTick % 2 === 0 || dead.disp >= score) {
           dead.disp = Math.min(score, dead.disp + Math.max(1, Math.floor(score / 30)));
@@ -870,7 +1208,18 @@
   function lerp(a, b, t) { return a + (b - a) * t; }
   function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
   function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+  function easeOutQuint(t) { return 1 - Math.pow(1 - t, 5); } // MathHelper.getQuintEaseOut / type 11
   function easeOutBack(t) { const c = 1.6; return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); }
+
+  function drawAtlasPlate(name, alpha) {
+    if (alpha <= 0) return;
+    const r = spr(name);
+    ctx.save();
+    ctx.globalAlpha = clamp01(alpha);
+    // GameManager draws scaled white/black plates oversized over the playfield
+    ctx.drawImage(atlas, r.sx, r.sy, r.sw, r.sh, -144, -256, 864, 1536);
+    ctx.restore();
+  }
 
   function birdFrameName() {
     const color = SKIN_NAMES.indexOf(skin);
@@ -957,18 +1306,17 @@
     drawSpr("title", (W - title.w) >> 1, TITLE_SPRITE_Y + bob);
     drawBird(bird.x, bird.y, 0, bob);
     if (!panelOpen) {
+      drawButton("button_rate", RATE_BTN, "rate");
       drawButton("button_play", TITLE_BTN_LEFT, "play");
       drawButton("button_score", TITLE_BTN_RIGHT, "score");
     }
     const copy = spr("brand_copyright");
-    drawSpr("brand_copyright", (W - copy.w) >> 1, 432 - copy.h);
-    if (muted) {
-      ctx.fillStyle = "rgba(0,0,0,0.35)";
-      ctx.fillRect(W / 2 - 28, PLAY_H + 78, 56, 12);
-      ctx.fillStyle = "#ded895";
-      ctx.font = "10px monospace";
-      ctx.textAlign = "center";
-      ctx.fillText("MUTED", W / 2, PLAY_H + 87);
+    drawSpr("brand_copyright", (W - copy.w) >> 1, COPYRIGHT_Y - copy.h);
+  }
+
+  function drawFlapSparks() {
+    for (const s of flapSparks) {
+      drawSpr("blink_0" + s.frame, Math.round(s.x - 5), Math.round(s.y - 5));
     }
   }
 
@@ -988,28 +1336,23 @@
     const t = dead.uiT;
     if (t < 0) return;
 
-    const ba = clamp01(t / 0.15);
-    const bt = clamp01(t / 0.35);
-    const bannerOff = bt < 0.5 ? lerp(-10, 4, bt / 0.5) : lerp(4, 0, (bt - 0.5) / 0.5);
-    ctx.save();
-    ctx.globalAlpha = ba;
     const over = spr("text_game_over");
-    drawSpr("text_game_over", (W - over.w) >> 1, BANNER_Y + bannerOff);
+    ctx.save();
+    ctx.globalAlpha = dead.bannerA;
+    drawSpr("text_game_over", (W - over.w) >> 1, BANNER_BASE_Y + dead.bannerY);
     ctx.restore();
 
-    if (t < 0.5) return;
-    const pt = clamp01((t - 0.5) / 0.45);
-    const py = Math.round(lerp(H + 10, PANEL_Y, easeOutBack(pt)));
+    const py = dead.panelY;
     drawSpr("score_panel", PANEL_X, py);
 
-    const shownScore = t >= 1.0 ? dead.disp : 0;
+    const shownScore = dead.countDone || t >= 0.55 ? dead.disp : 0;
     const shownBest = dead.countDone ? best : Math.max(dead.bestBefore, 0);
-    // Atlas number_score_* only — no fill/stroke behind digits.
     drawNumber(shownScore, "panel", PANEL_SCORE_X, py + PANEL_SCORE_Y, "right");
     drawNumber(shownBest, "panel", PANEL_SCORE_X, py + PANEL_BEST_Y, "right");
 
-    const mcx = PANEL_X + 54;
-    const mcy = py + 72;
+    // MedalDisplay at panelX+32, panelY+44
+    const mcx = PANEL_X + 32 + 22;
+    const mcy = py + 44 + 22;
     const m = dead.countDone ? medalFor(score) : null;
     if (m != null) {
       const k = clamp01((t - dead.doneT) / 0.2);
@@ -1025,12 +1368,11 @@
       }
     }
 
-    // NEW left of BEST label (does not cover BEST)
     if (dead.countDone && dead.newBest) {
       drawSpr("new", PANEL_NEW_X, py + PANEL_NEW_Y);
     }
 
-    // Hide Share|Play|Score while local-best overlay is open (OK lives on that overlay)
+    // Hide Share|Menu|Play|Score while local-best overlay is open (OK on that overlay)
     if (dead.countDone && !panelOpen) {
       const k = clamp01((t - dead.doneT - 0.1) / 0.2);
       if (k > 0) {
@@ -1039,6 +1381,7 @@
         const off = Math.round((1 - k) * 8);
         ctx.translate(0, off);
         drawButton("button_share", SHARE_BTN, "share");
+        drawButton("button_menu", MENU_BTN, "menu");
         drawButton("button_play", BTN_LEFT, "play");
         drawButton("button_score", BTN_RIGHT, "score");
         ctx.restore();
@@ -1047,22 +1390,19 @@
   }
 
   function panelOkRect() {
-    // Same slot as Share (hidden while overlay is open) — never over Play|Score.
-    return { x: SHARE_BTN.x, y: SHARE_BTN.y, w: SHARE_W, h: SHARE_H };
+    // Centered OK under local-best board — never over Play|Score.
+    return { x: (W - SHARE_W) >> 1, y: SHARE_Y, w: SHARE_W, h: SHARE_H };
   }
 
   function drawBestPanel() {
-    // Web stand-in for Game Center: same scoreboard art, no monospace chrome.
-    ctx.fillStyle = "rgba(0,0,0,0.35)";
-    ctx.fillRect(0, 0, W, H);
-    const py = 170;
+    // Web stand-in for Game Center / Play Games — local best only (no fake online stub).
+    drawAtlasPlate("black", 0.35);
+    const py = PANEL_Y;
     drawSpr("score_panel", PANEL_X, py);
-    // SCORE + BEST both show the saved best (no "LOCAL BEST" over SCORE).
     drawNumber(best, "panel", PANEL_SCORE_X, py + PANEL_SCORE_Y, "right");
     drawNumber(best, "panel", PANEL_SCORE_X, py + PANEL_BEST_Y, "right");
     const m = medalFor(best);
-    if (m != null) drawSpr("medals_" + m, PANEL_X + 32, py + 50);
-    // OK dismisses overlay / returns toward title — not layered on Play|Score
+    if (m != null) drawSpr("medals_" + m, PANEL_X + 32, py + 44);
     const ok = panelOkRect();
     const od = pressed && pressed.id === "ok" ? 2 : 0;
     drawSpr("button_ok", ok.x, ok.y + od);
@@ -1078,6 +1418,10 @@
     ctx.setTransform(S, 0, 0, S, 0, 0);
     ctx.imageSmoothingEnabled = false;
     ctx.globalAlpha = 1;
+    // Screen shake offset (camera) — applied to world + UI while active
+    ctx.save();
+    if (shakeT > 0) ctx.translate(shakeX, shakeY);
+
     drawSpr(night ? "bg_night" : "bg_day", 0, 0);
 
     const sc = lerp(prevScroll, scroll, alpha);
@@ -1097,6 +1441,7 @@
       const br = lerp(bird.prot, bird.rot, alpha);
       const hover = (state === ST.READY) ? bird.hoverY : 0;
       drawBird(bird.x, by, br, hover);
+      drawFlapSparks();
     }
 
     // Pause / resume chrome
@@ -1104,8 +1449,7 @@
       drawSpr("button_pause", PAUSE_BTN.x, PAUSE_BTN.y + (pressed && pressed.id === "pause" ? 2 : 0));
     }
     if (paused) {
-      ctx.fillStyle = "rgba(0,0,0,0.35)";
-      ctx.fillRect(0, 0, W, H);
+      drawAtlasPlate("black", 0.35);
       drawSpr("button_resume", RESUME_BTN.x, RESUME_BTN.y + (pressed && pressed.id === "resume" ? 2 : 0));
     }
 
@@ -1116,15 +1460,13 @@
     if (state === ST.DEAD) drawGameOver();
     if (panelOpen) drawBestPanel();
 
-    if (flash > 0) {
-      ctx.fillStyle = "rgba(255,255,255," + (flash * 0.9).toFixed(3) + ")";
-      ctx.fillRect(0, 0, W, H);
-    }
+    // Hit flash / scene fade use atlas white / black plates (GameManager drawScaledSprite)
+    if (flash > 0) drawAtlasPlate("white", easeOutQuint(flash) * 0.95);
     if (fade) {
       const k = fade.t < fade.dur / 2 ? fade.t / (fade.dur / 2) : 1 - (fade.t - fade.dur / 2) / (fade.dur / 2);
-      ctx.fillStyle = "rgba(0,0,0," + clamp01(k).toFixed(3) + ")";
-      ctx.fillRect(0, 0, W, H);
+      drawAtlasPlate("black", clamp01(k));
     }
+    ctx.restore();
   }
 
   let last = performance.now();
@@ -1152,7 +1494,7 @@
     get gameOverUI() { return { t: dead.uiT, countDone: dead.countDone, disp: dead.disp, newBest: dead.newBest }; },
     get paused() { return paused; },
     medalFor: medalFor,
-    get layout() { return { bannerY: BANNER_Y, panelY: PANEL_Y, btnY: BTN_Y, shareY: SHARE_Y, btnLeft: BTN_LEFT, btnRight: BTN_RIGHT, share: SHARE_BTN }; },
+    get layout() { return { bannerY: BANNER_BASE_Y, panelY: PANEL_Y, btnY: BTN_Y, shareY: SHARE_Y, btnLeft: BTN_LEFT, btnRight: BTN_RIGHT, share: SHARE_BTN, menu: MENU_BTN, rate: RATE_BTN }; },
     // Smoke / review helpers (not player-facing UI)
     forceDead: function (s) {
       score = s | 0;
@@ -1161,6 +1503,7 @@
       panelOpen = false;
       fade = null;
       flash = 0;
+      shakeT = 0;
       dead.t = 2;
       dead.uiT = 2;
       dead.countDone = true;
@@ -1168,6 +1511,10 @@
       dead.disp = score;
       dead.bestBefore = best;
       dead.newBest = score > best;
+      dead.bannerY = 0;
+      dead.bannerA = 1;
+      dead.panelY = PANEL_Y;
+      dead.panelT = 1;
       if (score > best) {
         best = score;
         try { localStorage.setItem("flappyClassicBest", String(best)); } catch (e) {}
