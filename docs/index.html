@@ -9,6 +9,15 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#000000" />
   <meta name="format-detection" content="telephone=no" />
+  <meta name="description" content="Flappy Bird — tap to flap, dodge pipes, share your score." />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Flappy Bird" />
+  <meta property="og:title" content="Flappy Bird" />
+  <meta property="og:description" content="Tap to flap, dodge pipes, and share your score." />
+  <meta property="og:url" content="https://tinylama.github.io/flappy-bird/" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="Flappy Bird" />
+  <meta name="twitter:description" content="Tap to flap, dodge pipes, and share your score." />
   <title>Flappy Bird</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -37,6 +46,7 @@
         env(safe-area-inset-bottom, 0px)
         env(safe-area-inset-left, 0px);
     }
+    #app > canvas { position: relative; z-index: 1; }
     canvas {
       display: block;
       image-rendering: pixelated;
@@ -44,10 +54,90 @@
       touch-action: none;
       cursor: pointer;
     }
+    .share-toast {
+      position: absolute;
+      left: 0; right: 0; bottom: 8%;
+      display: flex;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 5;
+      opacity: 0;
+      transform: translateY(10px) scale(0.98);
+      transition: opacity 220ms ease, transform 280ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    .share-toast.is-open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    .share-toast-card {
+      width: min(260px, 86vw);
+      overflow: hidden;
+      border-radius: 14px;
+      background: rgba(18, 18, 22, 0.96);
+      color: #f4f0e6;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.4);
+      font-family: "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+      letter-spacing: 0.01em;
+      text-align: left;
+      border: 1px solid rgba(244, 240, 230, 0.12);
+      pointer-events: auto;
+      cursor: pointer;
+      text-decoration: none;
+      display: block;
+      color: inherit;
+    }
+    .share-toast-card:focus-visible {
+      outline: 2px solid rgba(244, 240, 230, 0.55);
+      outline-offset: 2px;
+    }
+    .share-toast-shot {
+      display: block;
+      width: 100%;
+      aspect-ratio: 288 / 512;
+      object-fit: cover;
+      object-position: center top;
+      background: #111;
+      image-rendering: pixelated;
+    }
+    .share-toast-shot[hidden] { display: none; }
+    .share-toast-copy {
+      padding: 12px 14px 14px;
+    }
+    .share-toast-kicker {
+      font-size: 10px;
+      font-weight: 650;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: rgba(244, 240, 230, 0.55);
+      margin-bottom: 4px;
+    }
+    .share-toast-title {
+      font-size: 14px;
+      font-weight: 650;
+      margin-bottom: 4px;
+      line-height: 1.3;
+    }
+    .share-toast-body {
+      font-size: 12px;
+      line-height: 1.35;
+      color: rgba(244, 240, 230, 0.78);
+    }
   </style>
 </head>
 <body>
-  <div id="app"><canvas id="game" width="576" height="1024"></canvas></div>
+  <div id="app">
+    <canvas id="game" width="576" height="1024"></canvas>
+    <div id="shareToast" class="share-toast" aria-live="polite" hidden>
+      <a id="shareToastCard" class="share-toast-card" role="status" href="https://tinylama.github.io/flappy-bird/" target="_blank" rel="noopener noreferrer">
+        <img id="shareToastShot" class="share-toast-shot" alt="Flappy Bird score screenshot" hidden />
+        <div class="share-toast-copy">
+          <p class="share-toast-kicker" id="shareToastKicker">Flappy Bird</p>
+          <p class="share-toast-title" id="shareToastTitle">Score shared</p>
+          <p class="share-toast-body" id="shareToastBody">Screenshot + score ready for a new message.</p>
+        </div>
+      </a>
+    </div>
+  </div>
   <script>
 (function () {
   "use strict";
@@ -336,6 +426,7 @@
   let holdFired = false;
   let lastTouchTs = 0;
   let activePointerId = null;
+  let shareToastTimer = null;
   // Visual sprite sizes stay atlas-true; hit testing uses pads below.
   const PAUSE_BTN = { x: W - 10 - 26, y: 10, w: 26, h: 28 };
   const RESUME_BTN = { x: (W - 26) >> 1, y: (PLAY_H - 28) >> 1, w: 26, h: 28 };
@@ -565,22 +656,222 @@
     return [];
   }
 
-  function shareScore() {
-    const pts = state === ST.DEAD ? score : best;
-    const text = "OMG! I scored " + pts + " pts in Flappy Bird!";
-    SFX.swoosh();
-    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-      navigator.share({ text: text }).catch(function () { copyShareText(text); });
-      return;
+  // Share-as-new-message: screenshot of game-over + score, plus a short score-only message.
+  // No real player name — card is the canvas shot + dynamic score copy.
+  const SHARE_SITE = "https://tinylama.github.io/flappy-bird/";
+
+  // Always prefer the page the player is on (custom domain, tunnel, Pages, local).
+  // Clicking the shared card must open that play site — not a hard-coded fallback unless needed.
+  function playSiteUrl() {
+    try {
+      if (typeof location === "undefined") return SHARE_SITE;
+      const proto = String(location.protocol || "");
+      if (!/^https?:$/i.test(proto)) return SHARE_SITE;
+      if (!location.origin || location.origin === "null") return SHARE_SITE;
+      const path = String(location.pathname || "/");
+      // Keep exact html path when present; otherwise origin+dir.
+      let base = location.origin + path;
+      base = base.split("#")[0].split("?")[0];
+      if (!base) return SHARE_SITE;
+      return base;
+    } catch (e) {
+      return SHARE_SITE;
     }
-    copyShareText(text);
   }
 
-  function copyShareText(text) {
+  function gameShareUrl(pts) {
+    const base = playSiteUrl();
+    const join = base.indexOf("?") >= 0 ? "&" : "?";
+    return base + join + "score=" + encodeURIComponent(String(pts | 0));
+  }
+
+  function buildShareText(pts, playUrl) {
+    const n = pts | 0;
+    // Distinct from the host default “I'm G… zero points” template — score-only, no name.
+    let line;
+    if (n <= 0) line = "Flappy Bird run complete — 0 points. Beat this screenshot?";
+    else if (n === 1) line = "Flappy Bird: 1 point on the board. Think you can top this screenshot?";
+    else line = "Flappy Bird: " + n + " points on the board. Think you can top this screenshot?";
+    return line + " Play here: " + playUrl;
+  }
+
+  function buildShareCard(pts, url, text, imageDataUrl) {
+    const openUrl = playSiteUrl();
+    return {
+      source: "flappy-bird",
+      type: "share-as-new-message",
+      kind: "flappy-score-card",
+      title: "Flappy Bird",
+      subtitle: (pts | 0) + " pts",
+      text: text,
+      score: pts | 0,
+      // Hosts should use url/openUrl/link for card click-through to the live play site.
+      url: url,
+      openUrl: openUrl,
+      link: openUrl,
+      href: openUrl,
+      imageDataUrl: imageDataUrl || null,
+      hasScreenshot: !!imageDataUrl,
+      render: "card"
+    };
+  }
+
+  function showShareToast(title, body, imageDataUrl, openUrl) {
+    const el = document.getElementById("shareToast");
+    const card = document.getElementById("shareToastCard");
+    const t = document.getElementById("shareToastTitle");
+    const b = document.getElementById("shareToastBody");
+    const k = document.getElementById("shareToastKicker");
+    const img = document.getElementById("shareToastShot");
+    if (!el || !t || !b) return;
+    if (k) k.textContent = "Flappy Bird";
+    t.textContent = title;
+    b.textContent = body;
+    if (card && openUrl) {
+      card.setAttribute("href", openUrl);
+      card.setAttribute("title", "Open Flappy Bird");
+    }
+    if (img) {
+      if (imageDataUrl) {
+        img.src = imageDataUrl;
+        img.hidden = false;
+      } else {
+        img.removeAttribute("src");
+        img.hidden = true;
+      }
+    }
+    el.hidden = false;
+    el.classList.remove("is-open");
+    void el.offsetWidth;
+    el.classList.add("is-open");
+    if (shareToastTimer) clearTimeout(shareToastTimer);
+    shareToastTimer = setTimeout(function () {
+      el.classList.remove("is-open");
+      shareToastTimer = setTimeout(function () { el.hidden = true; shareToastTimer = null; }, 280);
+    }, 3200);
+  }
+
+  function emitShareToHost(card, file) {
+    const detail = Object.assign({}, card);
+    try {
+      if (typeof window !== "undefined" && window.parent && window.parent !== window) {
+        window.parent.postMessage(detail, "*");
+      }
+    } catch (e) {}
+    try {
+      if (typeof window !== "undefined") {
+        window.postMessage(detail, "*");
+        if (typeof window.dispatchEvent === "function") {
+          window.dispatchEvent(new CustomEvent("flappy-share-as-new-message", { detail: detail }));
+        }
+      }
+    } catch (e) {}
+    try {
+      const rn = typeof window !== "undefined" && window.ReactNativeWebView;
+      if (rn && typeof rn.postMessage === "function") {
+        rn.postMessage(JSON.stringify(detail));
+      }
+    } catch (e) {}
+    try {
+      const wk = typeof window !== "undefined" &&
+        window.webkit &&
+        window.webkit.messageHandlers &&
+        (window.webkit.messageHandlers.shareAsNewMessage || window.webkit.messageHandlers.share);
+      const handler = wk && (window.webkit.messageHandlers.shareAsNewMessage || window.webkit.messageHandlers.share);
+      if (handler && typeof handler.postMessage === "function") {
+        handler.postMessage(detail);
+      }
+    } catch (e) {}
+    try {
+      if (typeof window !== "undefined" && typeof window.__flappyShareAsNewMessage === "function") {
+        window.__flappyShareAsNewMessage(detail, file || null);
+      }
+    } catch (e) {}
+  }
+
+  function canvasShareArtifacts(done) {
+    // Capture the current game-over frame (score panel / process) for the share card.
+    let dataUrl = null;
+    try {
+      dataUrl = canvas.toDataURL("image/png");
+    } catch (e) {
+      dataUrl = null;
+    }
+    try {
+      if (!canvas.toBlob) {
+        done(null, dataUrl);
+        return;
+      }
+      canvas.toBlob(function (blob) {
+        if (!blob) { done(null, dataUrl); return; }
+        try {
+          done(new File([blob], "flappy-bird-score.png", { type: "image/png" }), dataUrl);
+        } catch (err) {
+          done(null, dataUrl);
+        }
+      }, "image/png");
+    } catch (e) {
+      done(null, dataUrl);
+    }
+  }
+
+  function shareScore() {
+    const pts = score | 0;
+    const openUrl = playSiteUrl();
+    // Share URL for the card click-through = the site currently being played.
+    // Keep score as a query hint; openUrl/link stay on the play page itself.
+    const url = gameShareUrl(pts);
+    const text = buildShareText(pts, openUrl);
+    SFX.swoosh();
+    canvasShareArtifacts(function (file, dataUrl) {
+      const card = buildShareCard(pts, url, text, dataUrl);
+      showShareToast((pts | 0) + " pts", text, dataUrl, openUrl);
+      emitShareToHost(card, file);
+
+      const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+      // Web Share `url` must be the play site so recipients/cards open the game.
+      const payload = {
+        title: "Flappy Bird — " + (pts | 0) + " pts",
+        text: text,
+        url: openUrl
+      };
+      // Prefer screenshot file so share-as-new-message / OS share sheets show a real card image.
+      if (canShare && file && typeof navigator.canShare === "function") {
+        const withFile = {
+          title: payload.title,
+          text: text,
+          url: openUrl,
+          files: [file]
+        };
+        if (navigator.canShare(withFile)) {
+          navigator.share(withFile).catch(function () { copyShareText(text, card); });
+          return;
+        }
+      }
+      if (canShare) {
+        navigator.share(payload).catch(function () { copyShareText(text, card); });
+        return;
+      }
+      copyShareText(text, card);
+    });
+  }
+
+  function copyShareText(text, card) {
+    const ok = function () {
+      const pts = card && typeof card.score === "number" ? card.score : (score | 0);
+      const shot = card && card.imageDataUrl ? card.imageDataUrl : null;
+      const openUrl = (card && (card.openUrl || card.link || card.href)) || playSiteUrl();
+      showShareToast((pts | 0) + " pts", text, shot, openUrl);
+    };
     if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).catch(function () {});
+      navigator.clipboard.writeText(text).then(ok).catch(function () { legacyCopy(text); ok(); });
       return;
     }
+    legacyCopy(text);
+    ok();
+  }
+
+  function legacyCopy(text) {
     try {
       const ta = document.createElement("textarea");
       ta.value = text;
