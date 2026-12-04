@@ -1,0 +1,13 @@
+{
+  "name": "flappy-bird",
+  "private": true,
+  "description": "Canvas Flappy Bird web remake + playtest tooling",
+  "scripts": {
+    "playtest": "node tools/playtest-bot.mjs",
+    "playtest:local": "node tools/playtest-bot.mjs --url local --games 30",
+    "playtest:live": "node tools/playtest-bot.mjs --url https://tinylama.github.io/flappy-bird/ --games 30"
+  },
+  "devDependencies": {
+    "playwright": "^1.49.0"
+  }
+}
