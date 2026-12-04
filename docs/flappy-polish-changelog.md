@@ -93,3 +93,32 @@ Files: `/cursor/stores/self/docs/flappy-bird.html`, `/cursor/stores/self/docs/in
 - Synth timbre ≠ original OGG samples (by design / licensing).
 - Score → local best, not Game Center; rate/share unused.
 - No play-blocking bugs found in this pass.
+
+---
+
+## FB-12 — Score display, Share, skins, pipe caps (2026-12-05, Australia/Hobart)
+
+Worker: `bc-92214cf4-8106-5092-b1c8-eefdc3406f2c`  
+Files: `/cursor/stores/self/docs/flappy-bird.html`, `/cursor/stores/self/docs/index.html` (kept identical).  
+Evidence: `/cursor/stores/self/media/verify-title-cold.png`, `verify-play-night-caps.png`, `verify-gameover-share.png`, `verify-local-best.png`.
+
+### Scores / panel
+- SCORE/BEST digits: atlas `number_score_*` only (no fillRect/stroke behind numbers). HUD uses `font_0*`.
+- NEW tag moved left of BEST (`PANEL_NEW_X = PANEL_X + 128`) so it no longer covers the BEST label.
+- Local-best overlay: removed monospace “LOCAL BEST” / “TAP TO CLOSE”; shows best in SCORE and BEST slots; OK sits in the Share slot (Play|Score hidden while open).
+
+### Share
+- Game-over stack: **Share** (`button_share`) centered under the board, then matching **Play | Score**.
+- `navigator.share({ text })` with clipboard / `execCommand('copy')` fallback (`OMG! I scored N pts in Flappy Bird!`).
+
+### Day/night + bird colors (original parity)
+- Research: Android / late iOS v1.2+ **did** randomize yellow/blue/red and day/night each new run — **kept**.
+- **Title / cold start:** always yellow + daylight (`rollWorld("title")` on every `enterTitle`).
+- **Each new run (Get Ready):** random skin + ~40% night (`random%10 <= 3`), matching documented original restart behavior.
+
+### Night pipe caps
+- Atlas `pipe2_down` === `pipe2_up` (both cap-on-top). Hanging night pipe now uses a cached vertically flipped canvas so the gap edge gets the lip (day green `pipe_down`/`pipe_up` unchanged).
+- Verified: top lip device span 40 == bottom lip span 40 (body 36) on night screenshot.
+
+### Intentionally still approximate
+- Synth ≠ OGG; Score is local best not Game Center; `button_rate` unused; pause kept (Android-style quality-of-life).

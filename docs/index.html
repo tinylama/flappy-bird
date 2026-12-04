@@ -495,8 +495,8 @@
   const PANEL_SCORE_Y = 36;
   const PANEL_BEST_Y = 78;
   // NEW tag sits left of BEST label — never covering the baked-in BEST text.
-  const PANEL_NEW_X = PANEL_X + 142;
-  const PANEL_NEW_Y = 58;
+  const PANEL_NEW_X = PANEL_X + 128;
+  const PANEL_NEW_Y = 57;
 
   function inside(b, p) {
     return p && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
@@ -880,27 +880,29 @@
     ctx.restore();
   }
 
-  function drawSprFlipY(name, dx, dy, dw, dh) {
-    // Vertical flip — atlas night pipes only pack a cap-on-top variant.
-    const r = spr(name);
-    const w = dw != null ? dw : r.w;
-    const h = dh != null ? dh : r.h;
-    const x = sn(dx);
-    const y = sn(dy);
-    ctx.save();
-    ctx.translate(x, y + h);
-    ctx.scale(1, -1);
-    ctx.drawImage(atlas, r.sx, r.sy, r.sw, r.sh, 0, 0, w, h);
-    ctx.restore();
+  // Atlas packs pipe2_down === pipe2_up (both cap-on-top). Cache a true flip for the hanging night pipe.
+  let pipe2Hang = null;
+  function getPipe2Hang() {
+    if (pipe2Hang) return pipe2Hang;
+    const r = spr("pipe2_up");
+    const c = document.createElement("canvas");
+    c.width = r.w;
+    c.height = r.h;
+    const x = c.getContext("2d");
+    x.imageSmoothingEnabled = false;
+    x.translate(0, r.h);
+    x.scale(1, -1);
+    x.drawImage(atlas, r.sx, r.sy, r.sw, r.sh, 0, 0, r.w, r.h);
+    pipe2Hang = c;
+    return pipe2Hang;
   }
 
   function drawPipe(px, pipeY, gapTop) {
     const x = sn(px);
     // Day: green pipe_down (cap at bottom) + pipe_up (cap at top).
-    // Night: atlas pipe2_down/up are identical cap-on-top reds — flip for the hanging pipe
-    // so both gap edges show a lip (matches green day pair / original look).
+    // Night: pre-flipped pipe2 hang (cap at bottom) + pipe2_up (cap at top).
     if (night) {
-      drawSprFlipY("pipe2_up", x, gapTop - PIPE_H);
+      ctx.drawImage(getPipe2Hang(), x, sn(gapTop - PIPE_H));
       drawSpr("pipe2_up", x, pipeY);
     } else {
       drawSpr("pipe_down", x, gapTop - PIPE_H);
